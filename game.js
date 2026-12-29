@@ -142,21 +142,21 @@
   const LEVEL_SETTINGS = [
     {
       levelNumber: 1,
-      name: "Morning Intake",
-      description: "Steady river flow with standard treatment demand.",
-      durationSeconds: 45,
-      targetWaterDelivered: 1200,
-      targetPurity: 97.5,
+      name: "Tutorial: Calm Intake",
+      description: "Calm guided shift teaching intake, chemical dosing, filtration, and energy.",
+      durationSeconds: 75,
+      targetWaterDelivered: 1000,
+      targetPurity: 96.5,
       startingWaterLevel: 68,
-      minSafeWaterLevel: 20,
+      minSafeWaterLevel: 18,
       maxSafeWaterLevel: 98,
-      intakeFlowRate: 42,
-      chemicalBudget: 100,
-      chemicalBurnRate: 1.55,
+      intakeFlowRate: 38,
+      chemicalBudget: 120,
+      chemicalBurnRate: 1.25,
       maxEnergyKW: 160,
-      baseEnergyKW: 74,
-      energyBudgetKWh: 280,
-      stageEfficiencyDecay: 0.25,
+      baseEnergyKW: 68,
+      energyBudgetKWh: 340,
+      stageEfficiencyDecay: 0.14,
       scoreMultiplier: 1.0,
     },
     {
@@ -434,6 +434,13 @@
     loadRatio: 0.46,
     efficiency: 96,
     status: "NOMINAL",
+  };
+
+  // Level 1 Calm Tutorial Guide (Phase 11)
+  const tutorial = {
+    active: true,
+    step: 0, // 0: Intake, 1: Chemical, 2: Filtration, 3: Energy, 4: Done
+    stepTimer: 0,
   };
 
   // Final Output Tank water quality & resource-limit rules (Phase 10)
@@ -761,6 +768,10 @@
     feedbackBanner.text = "";
     feedbackBanner.timer = 0;
 
+    tutorial.active = currentLevelIndex === 0;
+    tutorial.step = 0;
+    tutorial.stepTimer = 0;
+
     resetWaterUnits();
     seedInitialWaterUnits();
     syncHudLabels();
@@ -1005,8 +1016,8 @@
   }
 
   function updateIntakeSystem(dt) {
-    // Natural river flow fluctuation scales up across levels
-    const waveAmp = 4 + currentLevelIndex * 3.5;
+    // Calm steady river on Level 1 tutorial; natural fluctuation scales up on Levels 2–3
+    const waveAmp = currentLevelIndex === 0 ? 0 : 4 + currentLevelIndex * 3.5;
     intakeSystem.riverWavePct =
       Math.sin(timers.worldTime * 0.42) * waveAmp +
       Math.cos(timers.worldTime * 0.21 + 1.1) * (waveAmp * 0.45);
@@ -1611,6 +1622,7 @@
     updateIntakeSystem(dt);
     evaluateChemicalTreatment(dt);
     evaluateOutputTankRules();
+    updateTutorial(dt);
     updateParticles(dt, animDt);
     updateValves(dt);
     updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
@@ -1823,6 +1835,67 @@
         (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
       score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
     }
+  }
+
+  function updateTutorial(dt) {
+    if (!tutorial.active || gameState !== GAME_STATES.PLAYING || tutorial.step >= 4) {
+      return;
+    }
+    tutorial.stepTimer += dt;
+    if (tutorial.step === 0 && intakeSystem.status === "OPTIMAL" && tutorial.stepTimer >= 2.5) {
+      tutorial.step = 1;
+      tutorial.stepTimer = 0;
+      showFeedback("STEP 1 DONE • CHECK CHEM DOSE!", PALETTE.okGreen);
+    } else if (tutorial.step === 1 && chemicalTreatment.rating === "EFFECTIVE" && tutorial.stepTimer >= 2.5) {
+      tutorial.step = 2;
+      tutorial.stepTimer = 0;
+      showFeedback("STEP 2 DONE • CHECK FILTRATION!", PALETTE.okGreen);
+    } else if (
+      tutorial.step === 2 &&
+      ((selectedTarget && selectedTarget.id === "filter") || score.currentPurity >= 95) &&
+      tutorial.stepTimer >= 2.5
+    ) {
+      tutorial.step = 3;
+      tutorial.stepTimer = 0;
+      showFeedback("STEP 3 DONE • BALANCE ENERGY!", PALETTE.okGreen);
+    } else if (tutorial.step === 3 && energy.loadRatio < 0.85 && outputRules.allCompliant && tutorial.stepTimer >= 2.5) {
+      tutorial.step = 4;
+      tutorial.stepTimer = 0;
+      showFeedback("TUTORIAL COMPLETE!", PALETTE.okGreen);
+    }
+  }
+
+  function drawTutorialBanner() {
+    if (!tutorial.active || gameState !== GAME_STATES.PLAYING) {
+      return;
+    }
+    const messages = [
+      "TUTORIAL 1/4 • INTAKE: Use , / . (or INTAKE −/+) to keep flow OPTIMAL (80–115%).",
+      "TUTORIAL 2/4 • CHEMICAL: Adjust CHEM DOSE (−/=) to match TGT " + chemicalTreatment.recommendedDosePct + "%.",
+      "TUTORIAL 3/4 • FILTRATION: Press 4 to inspect Filter Chamber & E to boost quality.",
+      "TUTORIAL 4/4 • ENERGY: Balance PUMP FLOW (↑↓) so ⚡ ENERGY stays <85% kW.",
+      "TUTORIAL COMPLETE • Deliver " + formatNumber(currentLevel.targetWaterDelivered) + " L to finish Shift 1!",
+    ];
+    const msg = messages[clamp(tutorial.step, 0, 4)];
+    const bw = 660;
+    const bh = 24;
+    const bx = (WORLD.WIDTH - bw) * 0.5;
+    const by = 204;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 30, 44, 0.88)";
+    ctx.strokeStyle = tutorial.step >= 4 ? PALETTE.okGreen : PALETTE.accentCyan;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(bx, by, bw, bh, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = tutorial.step >= 4 ? PALETTE.okGreen : PALETTE.textBright;
+    ctx.fillText(msg, WORLD.WIDTH * 0.5, by + bh * 0.5 + 0.5);
+    ctx.restore();
   }
 
   function evaluateOutputTankRules() {
@@ -3686,6 +3759,7 @@
     drawWaterUnits();
     drawAllValves();
     drawWaterUnitTrackerBar();
+    drawTutorialBanner();
     drawShiftTelemetryStrip();
     drawControlDeckPanel();
 
