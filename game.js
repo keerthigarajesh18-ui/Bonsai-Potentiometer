@@ -162,9 +162,9 @@
     {
       levelNumber: 2,
       name: "Peak Demand",
-      description: "Higher municipal draw and tighter chemical & power budgets.",
-      durationSeconds: 50,
-      targetWaterDelivered: 1800,
+      description: "Timed shift with branching pipes and tighter chemical & power budgets.",
+      durationSeconds: 55,
+      targetWaterDelivered: 1700,
       targetPurity: 98.2,
       startingWaterLevel: 64,
       minSafeWaterLevel: 22,
@@ -3595,8 +3595,8 @@
     ctx.fillText(formatNumber(score.totalScore + score.levelScore), x + w - 98, y + 54);
 
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("TIME", x + w - 18, y + 24);
+    ctx.fillStyle = currentLevelIndex === 1 && timers.levelTimeRemaining <= 12 ? PALETTE.alertRed : PALETTE.textSoft;
+    ctx.fillText(currentLevelIndex === 1 ? "L2 TIMER" : "TIME", x + w - 18, y + 24);
     ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = timerColor;
     ctx.fillText(formatTimer(timers.levelTimeRemaining), x + w - 18, y + 54);
