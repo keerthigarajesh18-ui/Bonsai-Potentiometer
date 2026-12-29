@@ -1336,10 +1336,12 @@
   }
 
   function populateLevelCompleteScreen() {
+    const diffLabel =
+      currentLevel.scoreMultiplier >= 1.5 ? "EXPERT" : currentLevel.scoreMultiplier >= 1.25 ? "HARD" : "TUTORIAL";
     ui.completeKicker.textContent =
-      "SHIFT " + currentLevel.levelNumber + " COMPLETE  •  " + currentLevel.name.toUpperCase();
+      "SHIFT " + currentLevel.levelNumber + " (" + diffLabel + ") COMPLETE  •  " + currentLevel.name.toUpperCase();
     ui.completeSubtitle.textContent =
-      "Delivered clean water above " + currentLevel.targetPurity.toFixed(1) + "% purity target.";
+      "Preserved total score: " + formatNumber(score.totalScore) + " pts. Next shift raises demand & difficulty.";
     ui.completeLevelScore.textContent = formatNumber(score.levelScore);
     ui.completeTotalScore.textContent = formatNumber(score.totalScore);
     ui.completeWaterLevel.textContent = Math.round(waterLevel) + "%";
@@ -3535,18 +3537,20 @@
         : 0;
     const timerColor = timers.levelTimeRemaining <= 10 ? PALETTE.alertRed : PALETTE.accentCyan;
 
-    // 1. Shift & Level + Simple Water Quality Indicator
+    // 1. Shift & Level + Current Objective + Simple Water Quality Indicator
     const qInfo = getWaterQualityInfo(score.currentPurity);
+    const diffTag =
+      currentLevel.scoreMultiplier >= 1.5 ? "EXPERT" : currentLevel.scoreMultiplier >= 1.25 ? "HARD" : "CALM";
     ctx.textAlign = "left";
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.accentCyan;
-    ctx.fillText("SHIFT " + currentLevel.levelNumber + " / " + LEVEL_SETTINGS.length, x + 20, y + 25);
-    ctx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("LVL " + currentLevel.levelNumber + "/" + LEVEL_SETTINGS.length + " • " + diffTag + " (" + currentLevel.scoreMultiplier + "x)", x + 20, y + 23);
+    ctx.font = "700 15px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText(currentLevel.name, x + 20, y + 48);
-    ctx.font = "700 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillText(currentLevel.name, x + 20, y + 43);
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = qInfo.color;
-    ctx.fillText("QUALITY: " + score.currentPurity.toFixed(1) + "% • " + qInfo.label, x + 20, y + 67);
+    ctx.fillText("OBJ: " + formatNumber(currentLevel.targetWaterDelivered) + "L @ ≥" + currentLevel.targetPurity.toFixed(1) + "% • " + qInfo.label, x + 20, y + 66);
 
     // 2. Water Level + Live Intake Rate Status
     drawHudDivider(x + 196, y + 16, h - 32);
