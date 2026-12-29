@@ -400,6 +400,7 @@
     activeCount: 0,
     spawnedTotal: 0,
     completedTotal: 0,
+    rejectedTotal: 0,
     outOfBoundsCorrected: 0,
     byState: {
       raw: 0,
@@ -766,6 +767,7 @@
     waterUnitStats.activeCount = 0;
     waterUnitStats.spawnedTotal = 0;
     waterUnitStats.completedTotal = 0;
+    waterUnitStats.rejectedTotal = 0;
     waterUnitStats.outOfBoundsCorrected = 0;
     waterUnitStats.byState.raw = 0;
     waterUnitStats.byState.aerating = 0;
@@ -793,6 +795,7 @@
       stageIndex: opts.stageIndex !== undefined ? opts.stageIndex : -1,
       state: opts.state || WATER_UNIT_STATES.RAW,
       purity: opts.purity !== undefined ? opts.purity : 34,
+      isFiltered: opts.isFiltered || false,
       color: opts.color || STAGE_PROCESS_CONFIG[0].color,
       processProgress: opts.processProgress || 0,
       processDuration: opts.processDuration || STAGE_PROCESS_CONFIG[0].duration,
@@ -1084,10 +1087,18 @@
             enforceUnitBounds(unit);
             surviving.push(unit);
           } else {
-            // Exited the final city output pipe
-            waterUnitStats.completedTotal += 1;
-            if (isActiveShift) {
-              score.levelScore += Math.round(28 * currentLevel.scoreMultiplier);
+            // Exited the final city output pipe: reject untreated water
+            const minPassPurity = currentLevel.targetPurity - 4;
+            if (unit.isFiltered && unit.purity >= minPassPurity) {
+              waterUnitStats.completedTotal += 1;
+              if (isActiveShift) {
+                score.levelScore += Math.round(28 * currentLevel.scoreMultiplier);
+              }
+            } else {
+              waterUnitStats.rejectedTotal += 1;
+              if (isActiveShift) {
+                showFeedback("UNTREATED WATER REJECTED!", PALETTE.alertRed);
+              }
             }
             if (selectedUnitId === unit.id) {
               selectedUnitId = null;
@@ -1108,14 +1119,24 @@
           : 0.6;
         unit.processProgress += (dt * retentionSpeed) / unit.processDuration;
 
-        // Gradually improve unit purity (penalized during excessive or insufficient intake)
-        const targetPurity =
+        // Gradually improve unit quality as it passes through filtration & other chambers
+        const baseTarget =
           cfg.targetPurity * ((stage ? stage.efficiency : 98) / 100) -
           intakeSystem.purityPenalty * 0.6;
-        unit.purity += (targetPurity - unit.purity) * Math.min(1, dt * 1.8);
+        if (unit.stageIndex === 3) {
+          // Filtration stage gradually scrubs turbidity from entry quality up to ~93%
+          const filterQualityCap = clamp(baseTarget * (0.85 + 0.15 * (chemicalTreatment.effectivenessPct / 100)), 72, 95);
+          const gradPurity = 74 + (filterQualityCap - 74) * clamp(unit.processProgress, 0, 1);
+          unit.purity += (gradPurity - unit.purity) * Math.min(1, dt * 3.0);
+        } else {
+          unit.purity += (baseTarget - unit.purity) * Math.min(1, dt * 1.8);
+        }
         unit.color = cfg.color;
 
         if (unit.processProgress >= 1) {
+          if (unit.stageIndex === 3 && unit.purity >= 82) {
+            unit.isFiltered = true;
+          }
           // Leave chamber via the exact next outgoing pipe route
           const nextRouteIndex = unit.stageIndex + 1;
           unit.phase = "pipe";
@@ -1778,13 +1799,18 @@
 
     const doseEffectiveness = chemicalTreatment.effectivenessPct / 100;
     const throughputFactor = Math.min(intakeRatio, 1.25) * valveFactor * flowMult;
-    const deliveredThisFrame =
-      currentLevel.intakeFlowRate * throughputFactor * ((score.currentPurity / 100) * (0.72 + 0.28 * doseEffectiveness)) * dt;
-    score.cleanWaterDelivered += deliveredThisFrame;
-    const stabilityBonus =
-      (intakeSystem.status === "OPTIMAL" ? 1.08 : 0.88) *
-      (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
-    score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
+    const isQualityAcceptable = score.currentPurity >= currentLevel.targetPurity - 5;
+
+    // Untreated water cannot be counted as successfully processed
+    if (isQualityAcceptable) {
+      const deliveredThisFrame =
+        currentLevel.intakeFlowRate * throughputFactor * ((score.currentPurity / 100) * (0.72 + 0.28 * doseEffectiveness)) * dt;
+      score.cleanWaterDelivered += deliveredThisFrame;
+      const stabilityBonus =
+        (intakeSystem.status === "OPTIMAL" ? 1.08 : 0.88) *
+        (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
+      score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
+    }
   }
 
   function updateAmbientTelemetry() {
@@ -2710,6 +2736,21 @@
     drawLevelTicks(inner.innerX, inner.innerY, inner.innerH);
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
+
+    // Simple Water Quality Indicator badge on Filter Chamber
+    const qInfo = getWaterQualityInfo(score.currentPurity);
+    ctx.save();
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
+    ctx.strokeStyle = qInfo.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.restore();
   }
 
   function drawStageAeration(stage, isHighlighted) {
@@ -2749,6 +2790,21 @@
 
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
+
+    // Simple Water Quality Indicator badge on Filter Chamber
+    const qInfo = getWaterQualityInfo(score.currentPurity);
+    ctx.save();
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
+    ctx.strokeStyle = qInfo.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.restore();
   }
 
   function drawStageClarifier(stage, isHighlighted) {
@@ -2802,6 +2858,34 @@
 
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
+
+    // Simple Water Quality Indicator badge on Filter Chamber
+    const qInfo = getWaterQualityInfo(score.currentPurity);
+    ctx.save();
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
+    ctx.strokeStyle = qInfo.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.restore();
+  }
+
+  function getWaterQualityInfo(purity) {
+    if (purity >= 97) {
+      return { label: "EXCELLENT", color: PALETTE.okGreen };
+    }
+    if (purity >= 92) {
+      return { label: "GOOD", color: PALETTE.accentCyan };
+    }
+    if (purity >= 85) {
+      return { label: "FAIR", color: PALETTE.warnAmber };
+    }
+    return { label: "UNTREATED", color: PALETTE.alertRed };
   }
 
   function drawStageFilter(stage, isHighlighted) {
@@ -2863,6 +2947,21 @@
 
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
+
+    // Simple Water Quality Indicator badge on Filter Chamber
+    const qInfo = getWaterQualityInfo(score.currentPurity);
+    ctx.save();
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
+    ctx.strokeStyle = qInfo.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.restore();
   }
 
   function drawStageOutput(stage, isHighlighted) {
@@ -2913,6 +3012,21 @@
     drawLevelTicks(inner.innerX, inner.innerY, inner.innerH);
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
+
+    // Simple Water Quality Indicator badge on Filter Chamber
+    const qInfo = getWaterQualityInfo(score.currentPurity);
+    ctx.save();
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
+    ctx.strokeStyle = qInfo.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.restore();
   }
 
   function drawAllStages() {
@@ -3078,7 +3192,8 @@
         : 0;
     const timerColor = timers.levelTimeRemaining <= 10 ? PALETTE.alertRed : PALETTE.accentCyan;
 
-    // 1. Shift & Level
+    // 1. Shift & Level + Simple Water Quality Indicator
+    const qInfo = getWaterQualityInfo(score.currentPurity);
     ctx.textAlign = "left";
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.accentCyan;
@@ -3086,9 +3201,9 @@
     ctx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = PALETTE.textBright;
     ctx.fillText(currentLevel.name, x + 20, y + 48);
-    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("PURITY: " + score.currentPurity.toFixed(1) + "%", x + 20, y + 67);
+    ctx.font = "700 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = qInfo.color;
+    ctx.fillText("QUALITY: " + score.currentPurity.toFixed(1) + "% • " + qInfo.label, x + 20, y + 67);
 
     // 2. Water Level + Live Intake Rate Status
     drawHudDivider(x + 196, y + 16, h - 32);
