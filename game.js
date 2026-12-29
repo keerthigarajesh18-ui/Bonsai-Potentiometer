@@ -667,7 +667,7 @@
     completeTimeLeft: document.getElementById("completeTimeLeft"),
 
     winFinalScore: document.getElementById("winFinalScore"),
-    winBestScore: document.getElementById("winBestScore"),
+    winEnergyUsed: document.getElementById("winEnergyUsed"),
     winPurity: document.getElementById("winPurity"),
     winChemUsed: document.getElementById("winChemUsed"),
     winWaterDelivered: document.getElementById("winWaterDelivered"),
@@ -676,9 +676,9 @@
     loseReason: document.getElementById("loseReason"),
     loseLevel: document.getElementById("loseLevel"),
     loseScore: document.getElementById("loseScore"),
-    loseWaterLevel: document.getElementById("loseWaterLevel"),
-    loseChemLeft: document.getElementById("loseChemLeft"),
-    loseDelivered: document.getElementById("loseDelivered"),
+    loseQuality: document.getElementById("loseQuality"),
+    loseChemUsed: document.getElementById("loseChemUsed"),
+    loseEnergyUsed: document.getElementById("loseEnergyUsed"),
     loseElapsed: document.getElementById("loseElapsed"),
   };
 
@@ -1357,7 +1357,7 @@
         : score.currentPurity;
 
     ui.winFinalScore.textContent = formatNumber(score.totalScore);
-    ui.winBestScore.textContent = formatNumber(score.bestScore);
+    ui.winEnergyUsed.textContent = energy.totalKWh.toFixed(1) + " kWh";
     ui.winPurity.textContent = avgPurity.toFixed(1) + "%";
     ui.winChemUsed.textContent = chemicalUsage.totalUsed.toFixed(1) + " L";
     ui.winWaterDelivered.textContent = formatNumber(score.totalWaterDelivered) + " L";
@@ -1365,16 +1365,13 @@
   }
 
   function populateLoseScreen() {
-    const chemPct =
-      chemicalUsage.budget > 0 ? (chemicalUsage.reserve / chemicalUsage.budget) * 100 : 0;
-
     ui.loseReason.textContent =
       failReason || "Critical operating threshold breached before shift target was met.";
     ui.loseLevel.textContent = currentLevel.levelNumber + " / " + LEVEL_SETTINGS.length;
     ui.loseScore.textContent = formatNumber(score.totalScore + score.levelScore);
-    ui.loseWaterLevel.textContent = Math.round(waterLevel) + "%";
-    ui.loseChemLeft.textContent = Math.max(0, Math.round(chemPct)) + "%";
-    ui.loseDelivered.textContent = formatNumber(score.cleanWaterDelivered) + " L";
+    ui.loseQuality.textContent = score.currentPurity.toFixed(1) + "%";
+    ui.loseChemUsed.textContent = chemicalUsage.usedThisLevel.toFixed(1) + " L";
+    ui.loseEnergyUsed.textContent = energy.totalKWh.toFixed(1) + " kWh";
     ui.loseElapsed.textContent = formatTimer(timers.shiftElapsed);
   }
 
