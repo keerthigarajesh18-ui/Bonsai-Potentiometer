@@ -894,6 +894,7 @@
       segmentIndex: 0,
       segmentT: 0,
       stageIndex: opts.stageIndex !== undefined ? opts.stageIndex : -1,
+      lastCompletedStageIndex: opts.stageIndex !== undefined ? opts.stageIndex - 1 : -1,
       state: opts.state || WATER_UNIT_STATES.RAW,
       purity: opts.purity !== undefined ? opts.purity : 34,
       isFiltered: opts.isFiltered || false,
@@ -936,19 +937,21 @@
       return baseSpeed;
     }
     const valve = valves.find((v) => v.id === pipe.valveId);
-    const mult = valve ? valve.openRatio : 1;
+    const mult = valve ? Math.max(0.2, valve.openRatio) : 1;
     return baseSpeed * mult;
   }
 
   function configureChamberPath(unit, stageIndex) {
-    const cfg = STAGE_PROCESS_CONFIG[stageIndex];
-    const inPipe = PIPES[stageIndex];
-    const outPipe = PIPES[stageIndex + 1];
+    const expectedStage = clamp(unit.lastCompletedStageIndex + 1, 0, treatmentStages.length - 1);
+    const safeStageIndex = stageIndex === expectedStage ? stageIndex : expectedStage;
+    const cfg = STAGE_PROCESS_CONFIG[safeStageIndex];
+    const inPipe = PIPES[safeStageIndex];
+    const outPipe = PIPES[safeStageIndex + 1];
     const entryPt = inPipe.points[inPipe.points.length - 1];
     const exitPt = outPipe.points[0];
 
     unit.phase = "chamber";
-    unit.stageIndex = stageIndex;
+    unit.stageIndex = safeStageIndex;
     unit.state = cfg.state;
     unit.processProgress = 0;
     unit.processDuration = cfg.duration / (0.85 + currentLevel.intakeFlowRate / 180);
@@ -1239,8 +1242,10 @@
           if (unit.stageIndex === 3 && unit.purity >= 82) {
             unit.isFiltered = true;
           }
+          // Mark stage completed so it can never be processed twice
+          unit.lastCompletedStageIndex = Math.max(unit.lastCompletedStageIndex, unit.stageIndex);
           // Leave chamber via the exact next outgoing pipe route
-          const nextRouteIndex = unit.stageIndex + 1;
+          const nextRouteIndex = clamp(unit.stageIndex + 1, 0, PIPES.length - 1);
           unit.phase = "pipe";
           unit.routeIndex = nextRouteIndex;
           unit.segmentIndex = 0;
