@@ -1,18 +1,18 @@
 /**
- * AquaWorks — Water Treatment Facility (Phase 03)
+ * AquaWorks — Water Treatment Facility (Phase 04)
  * Single-screen 2D HTML5 Canvas water treatment facility featuring:
  *  - Clearly reserved Top HUD & Bottom Console zones (unobstructed plant bay)
  *  - Intake Tank, 3 Treatment Chambers (Aeration, Clarifier, Filter), Output Tank
- *  - Multi-segment flanged pipes with elbows, flow chevrons & moving pulses
- *  - Interactive pipe valves (click to toggle OPEN / THROTTLED)
- *  - Chemical dosing feed line, inline pumps & under-deck power bus conduit
+ *  - Multi-segment flanged pipes with elbows, flow chevrons & interactive valves
+ *  - Tracked water units moving cleanly along exact visible pipe routes
+ *  - Per-unit position, processing state, purity progression & bounds safety
  *  - Dedicated Energy Display (kW load, segmented bar, kWh usage, analog gauge)
  */
 (function () {
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Game States, Layout Zones & Palette
+  // 1. Game States, Water Unit States, Layout Zones & Palette
   // ---------------------------------------------------------------------------
   const GAME_STATES = {
     TITLE: "title",
@@ -21,6 +21,34 @@
     LEVEL_COMPLETE: "levelComplete",
     WIN: "win",
     LOSE: "lose",
+  };
+
+  const WATER_UNIT_STATES = {
+    RAW: "RAW",
+    AERATING: "AERATING",
+    CLARIFYING: "CLARIFYING",
+    FILTERING: "FILTERING",
+    DISINFECTING: "DISINFECTING",
+    TREATED: "TREATED",
+  };
+
+  const STAGE_PROCESS_CONFIG = [
+    { state: WATER_UNIT_STATES.RAW, duration: 1.4, targetPurity: 45, color: "#79b498" },
+    { state: WATER_UNIT_STATES.AERATING, duration: 2.0, targetPurity: 64, color: "#44dce8" },
+    { state: WATER_UNIT_STATES.CLARIFYING, duration: 2.3, targetPurity: 80, color: "#50dcfa" },
+    { state: WATER_UNIT_STATES.FILTERING, duration: 2.1, targetPurity: 93, color: "#72ebff" },
+    { state: WATER_UNIT_STATES.DISINFECTING, duration: 1.8, targetPurity: 99.8, color: "#c2f9ff" },
+  ];
+
+  const WATER_UNIT_CONFIG = {
+    MAX_ACTIVE: 28,
+    BASE_RADIUS: 5.4,
+    PIPE_SPEED_PX: 76,
+    SPAWN_INTERVAL_BASE: 1.55,
+    PLAYABLE_MIN_X: 0,
+    PLAYABLE_MAX_X: 1280,
+    PLAYABLE_MIN_Y: 166,
+    PLAYABLE_MAX_Y: 494,
   };
 
   const WORLD = {
@@ -336,6 +364,27 @@
   let treatmentStages = [];
   let valves = [];
 
+  // Tracked water units moving from Intake Tank through the treatment system
+  let waterUnits = [];
+  let nextWaterUnitId = 1;
+  let waterUnitSpawnTimer = 0;
+  let selectedUnitId = null;
+
+  const waterUnitStats = {
+    activeCount: 0,
+    spawnedTotal: 0,
+    completedTotal: 0,
+    outOfBoundsCorrected: 0,
+    byState: {
+      raw: 0,
+      aerating: 0,
+      clarifying: 0,
+      filtering: 0,
+      disinfecting: 0,
+      treated: 0,
+    },
+  };
+
   const chemicalUsage = {
     budget: 100,
     reserve: 100,
@@ -572,7 +621,322 @@
     failReason = "";
     selectedTarget = { type: "stage", id: "intake" };
     hoveredTarget = null;
+
+    resetWaterUnits();
+    seedInitialWaterUnits();
     syncHudLabels();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6B. Water Unit Creation, Route Geometry & State Helpers
+  // ---------------------------------------------------------------------------
+  function resetWaterUnits() {
+    waterUnits = [];
+    nextWaterUnitId = 1;
+    waterUnitSpawnTimer = 0;
+    selectedUnitId = null;
+    waterUnitStats.activeCount = 0;
+    waterUnitStats.spawnedTotal = 0;
+    waterUnitStats.completedTotal = 0;
+    waterUnitStats.outOfBoundsCorrected = 0;
+    waterUnitStats.byState.raw = 0;
+    waterUnitStats.byState.aerating = 0;
+    waterUnitStats.byState.clarifying = 0;
+    waterUnitStats.byState.filtering = 0;
+    waterUnitStats.byState.disinfecting = 0;
+    waterUnitStats.byState.treated = 0;
+  }
+
+  function createWaterUnit(options) {
+    const opts = options || {};
+    const routeIndex = opts.routeIndex !== undefined ? opts.routeIndex : 0;
+    const pipe = PIPES[clamp(routeIndex, 0, PIPES.length - 1)];
+    const startPt = pipe.points[0];
+
+    const unit = {
+      id: nextWaterUnitId++,
+      x: startPt.x,
+      y: startPt.y,
+      radius: WATER_UNIT_CONFIG.BASE_RADIUS,
+      phase: opts.phase || "pipe", // "pipe" | "chamber"
+      routeIndex: routeIndex,
+      segmentIndex: 0,
+      segmentT: 0,
+      stageIndex: opts.stageIndex !== undefined ? opts.stageIndex : -1,
+      state: opts.state || WATER_UNIT_STATES.RAW,
+      purity: opts.purity !== undefined ? opts.purity : 34,
+      color: opts.color || STAGE_PROCESS_CONFIG[0].color,
+      processProgress: opts.processProgress || 0,
+      processDuration: opts.processDuration || STAGE_PROCESS_CONFIG[0].duration,
+      entryX: startPt.x,
+      entryY: startPt.y,
+      exitX: startPt.x,
+      exitY: startPt.y,
+      wobblePhase: Math.random() * Math.PI * 2,
+    };
+
+    if (unit.phase === "chamber" && unit.stageIndex >= 0) {
+      configureChamberPath(unit, unit.stageIndex);
+      unit.processProgress = opts.processProgress || 0.25;
+      positionUnitInChamber(unit);
+    }
+
+    waterUnits.push(unit);
+    waterUnitStats.spawnedTotal += 1;
+    return unit;
+  }
+
+  function seedInitialWaterUnits() {
+    // Place a handful of starter units along the system so flow is immediately legible
+    createWaterUnit({ routeIndex: 0, phase: "pipe", state: WATER_UNIT_STATES.RAW, purity: 32, color: STAGE_PROCESS_CONFIG[0].color });
+    createWaterUnit({ phase: "chamber", stageIndex: 0, processProgress: 0.55, state: WATER_UNIT_STATES.RAW, purity: 42, color: STAGE_PROCESS_CONFIG[0].color });
+    createWaterUnit({ phase: "chamber", stageIndex: 1, processProgress: 0.42, state: WATER_UNIT_STATES.AERATING, purity: 60, color: STAGE_PROCESS_CONFIG[1].color });
+    createWaterUnit({ phase: "chamber", stageIndex: 2, processProgress: 0.5, state: WATER_UNIT_STATES.CLARIFYING, purity: 76, color: STAGE_PROCESS_CONFIG[2].color });
+    createWaterUnit({ phase: "chamber", stageIndex: 3, processProgress: 0.48, state: WATER_UNIT_STATES.FILTERING, purity: 89, color: STAGE_PROCESS_CONFIG[3].color });
+    refreshWaterUnitStats();
+  }
+
+  function getPipeSpeedForRoute(routeIndex) {
+    const pipe = PIPES[routeIndex];
+    const baseSpeed = WATER_UNIT_CONFIG.PIPE_SPEED_PX * (0.78 + currentLevel.intakeFlowRate / 180);
+    if (!pipe || !pipe.valveId) {
+      return baseSpeed;
+    }
+    const valve = valves.find((v) => v.id === pipe.valveId);
+    const mult = valve ? valve.openRatio : 1;
+    return baseSpeed * mult;
+  }
+
+  function configureChamberPath(unit, stageIndex) {
+    const cfg = STAGE_PROCESS_CONFIG[stageIndex];
+    const inPipe = PIPES[stageIndex];
+    const outPipe = PIPES[stageIndex + 1];
+    const entryPt = inPipe.points[inPipe.points.length - 1];
+    const exitPt = outPipe.points[0];
+
+    unit.phase = "chamber";
+    unit.stageIndex = stageIndex;
+    unit.state = cfg.state;
+    unit.processProgress = 0;
+    unit.processDuration = cfg.duration / (0.85 + currentLevel.intakeFlowRate / 180);
+    unit.entryX = entryPt.x;
+    unit.entryY = entryPt.y;
+    unit.exitX = exitPt.x;
+    unit.exitY = exitPt.y;
+    unit.color = cfg.color;
+  }
+
+  function positionUnitInChamber(unit) {
+    const stage = treatmentStages[unit.stageIndex] || STAGE_TEMPLATES[unit.stageIndex];
+    const t = clamp(unit.processProgress, 0, 1);
+    const innerTop = stage.y + 14;
+    const innerH = stage.h - 24;
+    const fillRatio = clamp((stage.waterLevel || 70) / 100, 0.14, 0.92);
+    const waterSurfaceY = innerTop + innerH * (1 - fillRatio) + 10;
+    const floorY = innerTop + innerH - 12;
+
+    // Linear horizontal travel strictly from exact entry pipe flange to exit pipe flange
+    const baseX = unit.entryX + (unit.exitX - unit.entryX) * t;
+    let baseY = unit.entryY + (unit.exitY - unit.entryY) * t;
+
+    // Stage-specific realistic path inside the chamber interior
+    const arc = Math.sin(t * Math.PI);
+    if (stage.id === "aeration") {
+      // Buoyant upward swirl through bubble column
+      baseY -= arc * 26 + Math.sin(timers.worldTime * 3.2 + unit.wobblePhase) * 4;
+    } else if (stage.id === "clarifier") {
+      // Gentle downward settling curve before rising toward overflow weir
+      baseY += arc * 22 + Math.sin(timers.worldTime * 1.4 + unit.wobblePhase) * 2;
+    } else if (stage.id === "filter") {
+      // Clearly percolate down through Carbon -> Sand -> Gravel media beds
+      baseY += arc * 52;
+    } else if (stage.id === "output") {
+      // Smooth pass across UV-C lamp array
+      baseY += Math.sin(t * Math.PI * 2 + unit.wobblePhase) * 10;
+    } else {
+      // Intake gentle ripple crossing bar screen
+      baseY += Math.sin(timers.worldTime * 2.2 + unit.wobblePhase) * 5;
+    }
+
+    // Keep unit strictly inside the submerged interior of its chamber
+    unit.x = clamp(baseX, stage.x + 12, stage.x + stage.w - 12);
+    unit.y = clamp(baseY, Math.min(waterSurfaceY, floorY - 4), floorY);
+  }
+
+  function advanceUnitAlongPipe(unit, distancePx) {
+    const pipe = PIPES[unit.routeIndex];
+    if (!pipe) {
+      return true;
+    }
+    const pts = pipe.points;
+    let remaining = distancePx;
+
+    while (remaining > 0 && unit.segmentIndex < pts.length - 1) {
+      const a = pts[unit.segmentIndex];
+      const b = pts[unit.segmentIndex + 1];
+      const segDx = b.x - a.x;
+      const segDy = b.y - a.y;
+      const segLen = Math.hypot(segDx, segDy);
+
+      if (segLen < 0.001) {
+        unit.segmentIndex += 1;
+        unit.segmentT = 0;
+        continue;
+      }
+
+      const distLeft = segLen * (1 - unit.segmentT);
+      if (remaining < distLeft) {
+        unit.segmentT += remaining / segLen;
+        unit.x = a.x + segDx * unit.segmentT;
+        unit.y = a.y + segDy * unit.segmentT;
+        return false;
+      }
+
+      remaining -= distLeft;
+      unit.segmentIndex += 1;
+      unit.segmentT = 0;
+      unit.x = b.x;
+      unit.y = b.y;
+    }
+
+    return unit.segmentIndex >= pts.length - 1;
+  }
+
+  function enforceUnitBounds(unit) {
+    const minX = WATER_UNIT_CONFIG.PLAYABLE_MIN_X;
+    const maxX = WATER_UNIT_CONFIG.PLAYABLE_MAX_X;
+    const minY = WATER_UNIT_CONFIG.PLAYABLE_MIN_Y;
+    const maxY = WATER_UNIT_CONFIG.PLAYABLE_MAX_Y;
+
+    const clampedX = clamp(unit.x, minX, maxX);
+    const clampedY = clamp(unit.y, minY, maxY);
+    if (clampedX !== unit.x || clampedY !== unit.y) {
+      unit.x = clampedX;
+      unit.y = clampedY;
+      waterUnitStats.outOfBoundsCorrected += 1;
+    }
+  }
+
+  function refreshWaterUnitStats() {
+    const counts = waterUnitStats.byState;
+    counts.raw = 0;
+    counts.aerating = 0;
+    counts.clarifying = 0;
+    counts.filtering = 0;
+    counts.disinfecting = 0;
+    counts.treated = 0;
+
+    for (let i = 0; i < waterUnits.length; i++) {
+      switch (waterUnits[i].state) {
+        case WATER_UNIT_STATES.RAW:
+          counts.raw += 1;
+          break;
+        case WATER_UNIT_STATES.AERATING:
+          counts.aerating += 1;
+          break;
+        case WATER_UNIT_STATES.CLARIFYING:
+          counts.clarifying += 1;
+          break;
+        case WATER_UNIT_STATES.FILTERING:
+          counts.filtering += 1;
+          break;
+        case WATER_UNIT_STATES.DISINFECTING:
+          counts.disinfecting += 1;
+          break;
+        case WATER_UNIT_STATES.TREATED:
+          counts.treated += 1;
+          break;
+      }
+    }
+    waterUnitStats.activeCount = waterUnits.length;
+  }
+
+  function updateWaterUnits(dt, isActiveShift) {
+    // Spawn new raw water units from Intake pipe on a steady cadence
+    const spawnFactor = isActiveShift ? Math.max(0.55, getValveFlowMultiplier()) : 0.55;
+    const spawnInterval =
+      (WATER_UNIT_CONFIG.SPAWN_INTERVAL_BASE / (0.8 + currentLevel.intakeFlowRate / 120)) /
+      spawnFactor;
+
+    waterUnitSpawnTimer += dt;
+    if (waterUnitSpawnTimer >= spawnInterval && waterUnits.length < WATER_UNIT_CONFIG.MAX_ACTIVE) {
+      waterUnitSpawnTimer = 0;
+      createWaterUnit({
+        routeIndex: 0,
+        phase: "pipe",
+        state: WATER_UNIT_STATES.RAW,
+        purity: 34,
+        color: STAGE_PROCESS_CONFIG[0].color,
+      });
+    }
+
+    const surviving = [];
+    for (let i = 0; i < waterUnits.length; i++) {
+      const unit = waterUnits[i];
+
+      if (unit.phase === "pipe") {
+        const pipeSpeed = getPipeSpeedForRoute(unit.routeIndex) * (isActiveShift ? 1 : 0.6);
+        const reachedEnd = advanceUnitAlongPipe(unit, pipeSpeed * dt);
+
+        if (reachedEnd) {
+          if (unit.routeIndex < treatmentStages.length) {
+            // Enter the next treatment chamber cleanly from this exact pipe endpoint
+            configureChamberPath(unit, unit.routeIndex);
+            positionUnitInChamber(unit);
+            enforceUnitBounds(unit);
+            surviving.push(unit);
+          } else {
+            // Exited the final city output pipe
+            waterUnitStats.completedTotal += 1;
+            if (isActiveShift) {
+              score.levelScore += Math.round(28 * currentLevel.scoreMultiplier);
+            }
+            if (selectedUnitId === unit.id) {
+              selectedUnitId = null;
+              selectedTarget = { type: "stage", id: "output" };
+            }
+          }
+        } else {
+          enforceUnitBounds(unit);
+          surviving.push(unit);
+        }
+      } else {
+        // Inside a treatment tank/chamber: process water smoothly
+        const cfg = STAGE_PROCESS_CONFIG[unit.stageIndex];
+        const stage = treatmentStages[unit.stageIndex];
+        const rateBoost = isActiveShift ? 1 : 0.6;
+        unit.processProgress += (dt * rateBoost) / unit.processDuration;
+
+        // Gradually improve unit purity while treated inside this chamber
+        const targetPurity = cfg.targetPurity * ((stage ? stage.efficiency : 98) / 100);
+        unit.purity += (targetPurity - unit.purity) * Math.min(1, dt * 1.8);
+        unit.color = cfg.color;
+
+        if (unit.processProgress >= 1) {
+          // Leave chamber via the exact next outgoing pipe route
+          const nextRouteIndex = unit.stageIndex + 1;
+          unit.phase = "pipe";
+          unit.routeIndex = nextRouteIndex;
+          unit.segmentIndex = 0;
+          unit.segmentT = 0;
+          if (nextRouteIndex >= treatmentStages.length) {
+            unit.state = WATER_UNIT_STATES.TREATED;
+            unit.color = "#d4fcff";
+          }
+          const startPt = PIPES[nextRouteIndex].points[0];
+          unit.x = startPt.x;
+          unit.y = startPt.y;
+        } else {
+          positionUnitInChamber(unit);
+        }
+
+        enforceUnitBounds(unit);
+        surviving.push(unit);
+      }
+    }
+
+    waterUnits = surviving;
+    refreshWaterUnitStats();
   }
 
   function initParticles() {
@@ -811,6 +1175,7 @@
 
     updateParticles(dt, animDt);
     updateValves(dt);
+    updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
     updateEnergy(dt);
     updateAmbientTelemetry();
 
@@ -1993,6 +2358,109 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 12B. Tracked Water Units & Live Unit State Tracker
+  // ---------------------------------------------------------------------------
+  function drawWaterUnits() {
+    ctx.save();
+    for (let i = 0; i < waterUnits.length; i++) {
+      const unit = waterUnits[i];
+      const isSelected =
+        gameState === GAME_STATES.PLAYING &&
+        ((hoveredTarget && hoveredTarget.type === "unit" && hoveredTarget.id === unit.id) ||
+          (selectedTarget && selectedTarget.type === "unit" && selectedTarget.id === unit.id));
+
+      // Subtle glow ring inside chambers or when highlighted
+      if (isSelected) {
+        ctx.save();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(unit.x, unit.y, unit.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (unit.phase === "chamber") {
+        // Processing progress ring around chamber water units
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(
+          unit.x,
+          unit.y,
+          unit.radius + 2.6,
+          -Math.PI * 0.5,
+          -Math.PI * 0.5 + Math.PI * 2 * clamp(unit.processProgress, 0, 1)
+        );
+        ctx.stroke();
+      }
+
+      // Main droplet/unit body
+      ctx.fillStyle = unit.color;
+      ctx.beginPath();
+      ctx.arc(unit.x, unit.y, unit.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp dark rim so unit stands out inside both pipes and water bodies
+      ctx.strokeStyle = "rgba(6, 20, 30, 0.65)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Specular droplet glint
+      ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.beginPath();
+      ctx.arc(unit.x - unit.radius * 0.32, unit.y - unit.radius * 0.32, unit.radius * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawWaterUnitTrackerBar() {
+    if (gameState !== GAME_STATES.PLAYING && gameState !== GAME_STATES.PAUSED) {
+      return;
+    }
+
+    const barW = 638;
+    const barH = 26;
+    const barX = (WORLD.WIDTH - barW) * 0.5;
+    const barY = 172;
+    const counts = waterUnitStats.byState;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(9, 24, 36, 0.78)";
+    ctx.strokeStyle = "rgba(110, 206, 232, 0.24)";
+    ctx.lineWidth = 1;
+    drawRoundedRect(barX, barY, barW, barH, 13);
+    ctx.fill();
+    ctx.stroke();
+
+    const items = [
+      { label: "UNITS " + waterUnitStats.activeCount, color: PALETTE.accentCyan },
+      { label: "RAW " + counts.raw, color: STAGE_PROCESS_CONFIG[0].color },
+      { label: "AER " + counts.aerating, color: STAGE_PROCESS_CONFIG[1].color },
+      { label: "CLR " + counts.clarifying, color: STAGE_PROCESS_CONFIG[2].color },
+      { label: "FLT " + counts.filtering, color: STAGE_PROCESS_CONFIG[3].color },
+      { label: "UV " + counts.disinfecting, color: STAGE_PROCESS_CONFIG[4].color },
+      { label: "DONE " + waterUnitStats.completedTotal, color: PALETTE.okGreen },
+    ];
+
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+
+    const slotW = (barW - 24) / items.length;
+    for (let i = 0; i < items.length; i++) {
+      const ix = barX + 16 + i * slotW;
+      ctx.fillStyle = items[i].color;
+      ctx.beginPath();
+      ctx.arc(ix, barY + barH * 0.5, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.textBright;
+      ctx.fillText(items[i].label, ix + 8, barY + barH * 0.5 + 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------------------
   // 13. Reserved HUD Zones: Top Telemetry + Energy Display & Bottom Console
   // ---------------------------------------------------------------------------
   function drawShiftTelemetryStrip() {
@@ -2208,9 +2676,52 @@
 
     drawHudDivider(x + 394, y + 18, h - 36);
 
-    // Middle: Stage or Valve inspection readout
-    const focus = hoveredTarget || selectedTarget || { type: "stage", id: "intake" };
-    if (focus.type === "valve") {
+    // Middle: Stage, Valve, or Water Unit inspection readout
+    let focus = hoveredTarget || selectedTarget || { type: "stage", id: "intake" };
+    let focusedUnit = null;
+    if (focus.type === "unit") {
+      focusedUnit = waterUnits.find((u) => u.id === focus.id) || null;
+      if (!focusedUnit) {
+        selectedUnitId = null;
+        selectedTarget = { type: "stage", id: "output" };
+        focus = selectedTarget;
+      }
+    }
+
+    if (focus.type === "unit" && focusedUnit) {
+      const unit = focusedUnit;
+      const routeLabel =
+        unit.phase === "pipe"
+          ? "PIPE ROUTE " + (unit.routeIndex + 1) + " / " + PIPES.length
+          : "CHAMBER " + (unit.stageIndex + 1) + " (" + STAGE_TEMPLATES[unit.stageIndex].shortLabel + ")";
+
+      ctx.textAlign = "left";
+      ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = unit.color;
+      ctx.fillText("WATER UNIT #" + unit.id + "  •  STATE: " + unit.state, x + 422, y + 32);
+
+      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = PALETTE.textBright;
+      ctx.fillText("Tracked Unit (" + Math.round(unit.x) + ", " + Math.round(unit.y) + ")", x + 422, y + 62);
+
+      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#b4d2e0";
+      ctx.fillText("Currently in " + routeLabel + "  •  Clamped inside playable facility bounds.", x + 422, y + 89);
+
+      const bw = drawStatusBadge(x + 422, y + 102, "PURITY " + unit.purity.toFixed(1) + "%", unit.color);
+      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textDim;
+      ctx.fillText("ACTIVE: " + waterUnitStats.activeCount + "  •  COMPLETED: " + waterUnitStats.completedTotal, x + 436 + bw, y + 116);
+
+      drawHudDivider(x + 974, y + 18, h - 36);
+      ctx.textAlign = "center";
+      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textSoft;
+      ctx.fillText("UNIT PURITY", x + 1094, y + 34);
+      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.okGreen;
+      ctx.fillText(unit.purity.toFixed(1) + "%", x + 1094, y + 62);
+    } else if (focus.type === "valve") {
       const valve = valves.find((v) => v.id === focus.id) || valves[0];
       const vColor = valve.isOpen ? PALETTE.okGreen : PALETTE.warnAmber;
 
@@ -2306,7 +2817,9 @@
     drawFacilityDeck();
     drawPipes();
     drawAllStages();
+    drawWaterUnits();
     drawAllValves();
+    drawWaterUnitTrackerBar();
     drawShiftTelemetryStrip();
     drawControlDeckPanel();
 
@@ -2344,7 +2857,17 @@
   }
 
   function hitTestInteractive(wx, wy) {
-    // Check pipe valves first (smaller targets)
+    // Check tracked water units first for crisp direct inspection
+    for (let i = waterUnits.length - 1; i >= 0; i--) {
+      const u = waterUnits[i];
+      const dx = wx - u.x;
+      const dy = wy - u.y;
+      if (dx * dx + dy * dy <= 11 * 11) {
+        return { type: "unit", id: u.id };
+      }
+    }
+
+    // Check pipe valves next
     for (let i = 0; i < valves.length; i++) {
       const v = valves[i];
       const dx = wx - v.x;
@@ -2447,7 +2970,11 @@
       }
       if (hit.type === "valve") {
         toggleValve(hit.id);
+      } else if (hit.type === "unit") {
+        selectedUnitId = hit.id;
+        selectedTarget = hit;
       } else {
+        selectedUnitId = null;
         selectedTarget = hit;
       }
     });
