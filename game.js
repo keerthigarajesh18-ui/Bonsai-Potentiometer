@@ -468,7 +468,24 @@
     chemDosePct: 100,
     minPct: 70,
     maxPct: 130,
+    chemMinPct: 50,
+    chemMaxPct: 150,
     stepPct: 10,
+  };
+
+  // Dedicated Chemical Treatment Stage evaluator (Phase 07)
+  const chemicalTreatment = {
+    recommendedDosePct: 100,
+    doseDeltaPct: 0,
+    tolerancePct: 12,
+    rating: "EFFECTIVE", // "EFFECTIVE" | "UNDER-DOSED" | "OVER-DOSED"
+    effectivenessPct: 98,
+    progressPct: 0,
+    wastedLiters: 0,
+    purityImpact: 0,
+    efficiencyImpact: 0,
+    feedbackText: "EFFECTIVE DOSE",
+    pulseTimer: 0,
   };
 
   // Dedicated Intake Regulator System (Phase 06)
@@ -669,6 +686,17 @@
     chemicalUsage.usedThisLevel = 0;
     chemicalUsage.doseRate = currentLevel.chemicalBurnRate;
     chemicalUsage.status = "OPTIMAL";
+
+    chemicalTreatment.recommendedDosePct = Math.round((96 + currentLevelIndex * 12) / 10) * 10;
+    chemicalTreatment.doseDeltaPct = 100 - chemicalTreatment.recommendedDosePct;
+    chemicalTreatment.rating = "EFFECTIVE";
+    chemicalTreatment.effectivenessPct = 98;
+    chemicalTreatment.progressPct = 0;
+    chemicalTreatment.wastedLiters = 0;
+    chemicalTreatment.purityImpact = 0;
+    chemicalTreatment.efficiencyImpact = 0;
+    chemicalTreatment.feedbackText = "EFFECTIVE DOSE";
+    chemicalTreatment.pulseTimer = 0;
 
     energy.maxKW = currentLevel.maxEnergyKW;
     energy.currentKW = currentLevel.baseEnergyKW;
@@ -1336,11 +1364,85 @@
     return true;
   }
 
+  function getChemRatingColor() {
+    if (chemicalTreatment.rating === "EFFECTIVE") {
+      return PALETTE.okGreen;
+    }
+    return chemicalTreatment.rating === "UNDER-DOSED" ? PALETTE.alertRed : PALETTE.warnAmber;
+  }
+
+  function evaluateChemicalTreatment(dt) {
+    // Recommended dose rises with incoming river flow & level turbidity load
+    const levelTurbidityBase = 96 + currentLevelIndex * 12;
+    const intakeDemandOffset = (intakeSystem.effectiveRatePct - 100) * 0.55;
+    const rawRecommended = clamp(levelTurbidityBase + intakeDemandOffset, 60, 145);
+    chemicalTreatment.recommendedDosePct = Math.round(rawRecommended / 5) * 5;
+
+    const delta = plantSettings.chemDosePct - chemicalTreatment.recommendedDosePct;
+    chemicalTreatment.doseDeltaPct = delta;
+
+    const prevRating = chemicalTreatment.rating;
+    if (Math.abs(delta) <= chemicalTreatment.tolerancePct) {
+      chemicalTreatment.rating = "EFFECTIVE";
+      chemicalTreatment.effectivenessPct = clamp(99 - Math.abs(delta) * 0.45, 92, 99.8);
+      chemicalTreatment.purityImpact = 0.6;
+      chemicalTreatment.efficiencyImpact = 0.35;
+      chemicalTreatment.feedbackText = "EFFECTIVE — OPTIMAL TREATMENT";
+    } else if (delta < -chemicalTreatment.tolerancePct) {
+      const deficit = Math.min(1, (Math.abs(delta) - chemicalTreatment.tolerancePct) / 45);
+      chemicalTreatment.rating = "UNDER-DOSED";
+      chemicalTreatment.effectivenessPct = clamp(78 - deficit * 36, 35, 80);
+      chemicalTreatment.purityImpact = -(2.4 + deficit * 5.2);
+      chemicalTreatment.efficiencyImpact = -(0.8 + deficit * 1.9);
+      chemicalTreatment.feedbackText = "UNDER-DOSED — NEED ~" + chemicalTreatment.recommendedDosePct + "%";
+    } else {
+      const excess = Math.min(1, (delta - chemicalTreatment.tolerancePct) / 45);
+      chemicalTreatment.rating = "OVER-DOSED";
+      chemicalTreatment.effectivenessPct = clamp(82 - excess * 22, 55, 84);
+      chemicalTreatment.purityImpact = -(1.1 + excess * 2.8);
+      chemicalTreatment.efficiencyImpact = -(0.35 + excess * 0.9);
+      chemicalTreatment.feedbackText = "OVER-DOSED — WASTING CHEM";
+    }
+
+    if (prevRating !== chemicalTreatment.rating) {
+      chemicalTreatment.pulseTimer = 0.9;
+      if (gameState === GAME_STATES.PLAYING) {
+        showFeedback(
+          chemicalTreatment.rating + " (TGT " + chemicalTreatment.recommendedDosePct + "%)",
+          getChemRatingColor()
+        );
+      }
+    }
+
+    if (dt > 0 && chemicalTreatment.pulseTimer > 0) {
+      chemicalTreatment.pulseTimer = Math.max(0, chemicalTreatment.pulseTimer - dt);
+    }
+
+    chemicalTreatment.progressPct =
+      currentLevel.targetWaterDelivered > 0
+        ? clamp((score.cleanWaterDelivered / currentLevel.targetWaterDelivered) * 100, 0, 100)
+        : 0;
+  }
+
+  function applyRecommendedChemDose() {
+    const snapped = clamp(
+      Math.round(chemicalTreatment.recommendedDosePct / plantSettings.stepPct) * plantSettings.stepPct,
+      plantSettings.chemMinPct,
+      plantSettings.chemMaxPct
+    );
+    plantSettings.chemDosePct = snapped;
+    evaluateChemicalTreatment(0);
+    chemicalTreatment.pulseTimer = 0.9;
+    showFeedback("CHEM MATCHED " + snapped + "% • EFFECTIVE!", PALETTE.okGreen);
+  }
+
   function activateSelectedControl() {
     if (!selectedTarget) {
       return;
     }
-    if (selectedTarget.type === "valve") {
+    if (selectedTarget.type === "chem") {
+      applyRecommendedChemDose();
+    } else if (selectedTarget.type === "valve") {
       toggleValve(selectedTarget.id);
     } else if (selectedTarget.type === "stage") {
       activateStage(selectedTarget.id);
@@ -1406,10 +1508,15 @@
           showFeedback("PUMP FLOW " + next + "%", PALETTE.accentCyan);
         }
       } else if (settingKey === "chemDose") {
-        const next = clamp(plantSettings.chemDosePct + delta, plantSettings.minPct, plantSettings.maxPct);
+        const next = clamp(plantSettings.chemDosePct + delta, plantSettings.chemMinPct, plantSettings.chemMaxPct);
         if (next !== plantSettings.chemDosePct) {
           plantSettings.chemDosePct = next;
-          showFeedback("CHEM DOSE " + next + "%", PALETTE.chemAmber);
+          evaluateChemicalTreatment(0);
+          chemicalTreatment.pulseTimer = 0.75;
+          showFeedback(
+            "CHEM " + next + "% • " + chemicalTreatment.rating + " (TGT " + chemicalTreatment.recommendedDosePct + "%)",
+            getChemRatingColor()
+          );
         }
       }
   }
@@ -1456,6 +1563,7 @@
     timers.worldTime += animDt;
 
     updateIntakeSystem(dt);
+    evaluateChemicalTreatment(dt);
     updateParticles(dt, animDt);
     updateValves(dt);
     updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
@@ -1578,9 +1686,10 @@
       const stage = treatmentStages[i];
       const drift = Math.sin(timers.worldTime * 0.55 + i * 1.3) * 0.25;
       const intakeDelta = intakeSystem.efficiencyImpact * (i === 0 ? 1.2 : 0.85);
+      const chemDelta = i === 1 || i === 2 ? chemicalTreatment.efficiencyImpact : chemicalTreatment.efficiencyImpact * 0.35;
       stage.efficiency = clamp(
-        stage.efficiency - currentLevel.stageEfficiencyDecay * 0.14 * dt + intakeDelta * dt + drift * dt * 0.4,
-        68,
+        stage.efficiency - currentLevel.stageEfficiencyDecay * 0.14 * dt + (intakeDelta + chemDelta) * dt + drift * dt * 0.4,
+        66,
         99.9
       );
 
@@ -1600,7 +1709,11 @@
 
     const avgEff = efficiencySum / treatmentStages.length;
     const chemFactor = chemicalUsage.reserve > 10 ? 1.0 : 0.94;
-    score.currentPurity = clamp(avgEff * 1.01 * chemFactor - intakeSystem.purityPenalty, 80, 99.9);
+    score.currentPurity = clamp(
+      avgEff * 1.01 * chemFactor - intakeSystem.purityPenalty + chemicalTreatment.purityImpact,
+      78,
+      99.9
+    );
     score.avgPuritySum += score.currentPurity;
     score.avgPuritySamples += 1;
   }
@@ -1609,9 +1722,16 @@
     const valveFactor = getValveFlowMultiplier();
     const intakeMult = clamp(intakeSystem.effectiveRatePct / 100, 0.45, 1.6);
     const doseMult = plantSettings.chemDosePct / 100;
-    const consumed = chemicalUsage.doseRate * doseMult * intakeMult * (0.4 + 0.6 * valveFactor) * dt;
+    const wastePenalty = chemicalTreatment.rating === "OVER-DOSED" ? 1.32 : 1.0;
+    const consumed = chemicalUsage.doseRate * doseMult * intakeMult * wastePenalty * (0.4 + 0.6 * valveFactor) * dt;
     chemicalUsage.usedThisLevel += consumed;
     chemicalUsage.reserve = Math.max(0, chemicalUsage.reserve - consumed);
+
+    // Track exact liters wasted whenever over-dosing past target + tolerance
+    if (chemicalTreatment.rating === "OVER-DOSED") {
+      const excessRatio = Math.max(0, (plantSettings.chemDosePct - (chemicalTreatment.recommendedDosePct + chemicalTreatment.tolerancePct)) / 100);
+      chemicalTreatment.wastedLiters += chemicalUsage.doseRate * (excessRatio + 0.15) * dt;
+    }
 
     const pct = (chemicalUsage.reserve / chemicalUsage.budget) * 100;
     chemicalUsage.status = pct > 45 ? "OPTIMAL" : pct > 20 ? "LOW" : "CRITICAL";
@@ -1628,12 +1748,14 @@
     const balanceWave = Math.sin(timers.shiftElapsed * 0.45) * 0.8 + inflowDelta + outflowDelta;
     waterLevel = clamp(waterLevel + balanceWave * dt, 0, 100);
 
-    const doseBoost = clamp(0.96 + ((plantSettings.chemDosePct - 100) / 100) * 0.08, 0.92, 1.02);
+    const doseEffectiveness = chemicalTreatment.effectivenessPct / 100;
     const throughputFactor = Math.min(intakeRatio, 1.25) * valveFactor * flowMult;
     const deliveredThisFrame =
-      currentLevel.intakeFlowRate * throughputFactor * ((score.currentPurity * doseBoost) / 100) * dt;
+      currentLevel.intakeFlowRate * throughputFactor * ((score.currentPurity / 100) * (0.72 + 0.28 * doseEffectiveness)) * dt;
     score.cleanWaterDelivered += deliveredThisFrame;
-    const stabilityBonus = intakeSystem.status === "OPTIMAL" ? 1.1 : 0.85;
+    const stabilityBonus =
+      (intakeSystem.status === "OPTIMAL" ? 1.08 : 0.88) *
+      (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
     score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
   }
 
@@ -1909,52 +2031,94 @@
 
   function drawChemicalDosingUnit() {
     const cx = 228;
-    const cy = 198;
+    const cy = 202;
     const cw = 36;
-    const ch = 58;
+    const ch = 56;
+    const ratingColor = getChemRatingColor();
+    const isHighlighted =
+      gameState === GAME_STATES.PLAYING &&
+      ((hoveredTarget && hoveredTarget.type === "chem") ||
+        (selectedTarget && selectedTarget.type === "chem"));
 
     ctx.save();
-    // Dosing feed pipe curving neatly into the Aeration Chamber top
-    ctx.strokeStyle = "rgba(242, 184, 75, 0.45)";
-    ctx.lineWidth = 5;
+    // Dosing feed pipe color & pulse speed react to treatment rating
+    const pipeAlpha = chemicalTreatment.rating === "UNDER-DOSED" ? 0.28 : 0.65;
+    ctx.strokeStyle =
+      chemicalTreatment.rating === "EFFECTIVE"
+        ? "rgba(56, 211, 159, " + pipeAlpha + ")"
+        : chemicalTreatment.rating === "UNDER-DOSED"
+          ? "rgba(242, 100, 100, " + pipeAlpha + ")"
+          : "rgba(245, 185, 66, " + pipeAlpha + ")";
+    ctx.lineWidth = chemicalTreatment.rating === "OVER-DOSED" ? 6.5 : 5;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     strokePolyline([
       { x: cx + cw * 0.5, y: cy + ch },
-      { x: cx + cw * 0.5, y: 266 },
-      { x: 320, y: 266 },
+      { x: cx + cw * 0.5, y: 268 },
+      { x: 320, y: 268 },
       { x: 320, y: 314 },
     ]);
 
     // Animated dosing pulse dots
     const chemRatio = chemicalUsage.budget > 0 ? chemicalUsage.reserve / chemicalUsage.budget : 0;
-    const dropT = (timers.worldTime * 0.9) % 1;
-    ctx.fillStyle = chemRatio > 0.2 ? PALETTE.chemAmber : PALETTE.alertRed;
+    const pulseSpeed =
+      chemicalTreatment.rating === "OVER-DOSED" ? 1.8 : chemicalTreatment.rating === "UNDER-DOSED" ? 0.45 : 1.0;
+    const dropT = (timers.worldTime * pulseSpeed) % 1;
+    ctx.fillStyle = ratingColor;
     ctx.beginPath();
-    ctx.arc(246 + dropT * 74, 266, 2.5, 0, Math.PI * 2);
+    ctx.arc(246 + dropT * 74, 268, chemicalTreatment.rating === "OVER-DOSED" ? 3.5 : 2.5, 0, Math.PI * 2);
     ctx.fill();
+
+    // Selection or rating-change feedback halo
+    if (isHighlighted || chemicalTreatment.pulseTimer > 0) {
+      const pulseAlpha = chemicalTreatment.pulseTimer > 0 ? 0.85 : 0.55 + Math.sin(timers.worldTime * 5) * 0.25;
+      ctx.save();
+      ctx.shadowColor = ratingColor;
+      ctx.shadowBlur = 16;
+      ctx.strokeStyle = ratingColor;
+      ctx.globalAlpha = pulseAlpha;
+      ctx.lineWidth = 2.4;
+      drawRoundedRect(cx - 5, cy - 5, cw + 10, ch + 10, 9);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Cylinder shell
     ctx.fillStyle = "#3a4c58";
     drawRoundedRect(cx, cy, cw, ch, 6);
     ctx.fill();
-    ctx.strokeStyle = PALETTE.steelLight;
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = isHighlighted ? ratingColor : PALETTE.steelLight;
+    ctx.lineWidth = isHighlighted ? 2 : 1.5;
     ctx.stroke();
 
-    // Live chemical level inside sight glass
+    // Live chemical reserve level inside sight glass
     const innerH = ch - 14;
     const fillH = innerH * clamp(chemRatio, 0.05, 1);
     ctx.fillStyle = "#162632";
     ctx.fillRect(cx + 6, cy + 7, cw - 12, innerH);
-    ctx.fillStyle = chemRatio > 0.45 ? PALETTE.okGreen : chemRatio > 0.2 ? PALETTE.chemAmber : PALETTE.alertRed;
+    ctx.fillStyle = ratingColor;
     ctx.fillRect(cx + 6, cy + 7 + (innerH - fillH), cw - 12, fillH);
 
-    // Compact label
-    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    // Compact live dose & target readout badge directly above hopper
+    const shortRating =
+      chemicalTreatment.rating === "EFFECTIVE" ? "OK" : chemicalTreatment.rating === "UNDER-DOSED" ? "LOW" : "HIGH";
+    const bx = cx - 22;
+    const by = cy - 30;
+    const bw = 80;
+    const bh = 24;
+    ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+    ctx.strokeStyle = ratingColor;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(bx, by, bw, bh, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 8px 'Cascadia Code', Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("CHEM", cx + cw * 0.5, cy - 6);
+    ctx.fillStyle = ratingColor;
+    ctx.fillText("CHEM • " + shortRating, bx + bw * 0.5, by + 8.5);
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.fillText("TGT " + chemicalTreatment.recommendedDosePct + "%", bx + bw * 0.5, by + 18.5);
     ctx.restore();
   }
 
@@ -2912,19 +3076,24 @@
       y + 64
     );
 
-    // 3. Chemical Reserve
+    // 3. Chemical Reserve & Live Dosing Feedback
     drawHudDivider(x + 392, y + 16, h - 32);
+    const chemRatingCol = getChemRatingColor();
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("CHEMICAL", x + 410, y + 24);
+    ctx.fillText("CHEM • " + chemicalTreatment.rating, x + 410, y + 24);
     ctx.textAlign = "right";
     ctx.fillStyle = chemColor;
     ctx.fillText(chemicalUsage.reserve.toFixed(0) + "/" + chemicalUsage.budget + " L", x + 576, y + 24);
     drawProgressBar(x + 410, y + 36, 166, 10, chemRatio, chemColor);
     ctx.textAlign = "left";
     ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("USED " + chemicalUsage.usedThisLevel.toFixed(1) + " L • " + chemicalUsage.status, x + 410, y + 64);
+    ctx.fillStyle = chemRatingCol;
+    ctx.fillText(
+      "DOSE " + plantSettings.chemDosePct + "% / TGT " + chemicalTreatment.recommendedDosePct + "%",
+      x + 410,
+      y + 64
+    );
 
     // 4. Dedicated Energy Display
     drawHudDivider(x + 594, y + 16, h - 32);
@@ -3109,9 +3278,15 @@
 
     drawHudDivider(x + 382, y + 18, h - 36);
 
-    // Middle: Selected Stage / Valve / Unit readout + Action Button
+    // Middle: Selected Stage / Valve / Chem / Unit readout + Action Button
     let focus = selectedTarget || { type: "stage", id: "intake" };
-    if (hoveredTarget && (hoveredTarget.type === "stage" || hoveredTarget.type === "valve" || hoveredTarget.type === "unit")) {
+    if (
+      hoveredTarget &&
+      (hoveredTarget.type === "stage" ||
+        hoveredTarget.type === "valve" ||
+        hoveredTarget.type === "unit" ||
+        hoveredTarget.type === "chem")
+    ) {
       focus = hoveredTarget;
     }
 
@@ -3125,7 +3300,36 @@
       }
     }
 
-    if (focus.type === "unit" && focusedUnit) {
+    if (focus.type === "chem") {
+      const cColor = getChemRatingColor();
+      ctx.textAlign = "left";
+      ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = cColor;
+      ctx.fillText(
+        "CHEMICAL STAGE • " + chemicalTreatment.rating + " • EFF " + Math.round(chemicalTreatment.effectivenessPct) + "%",
+        x + 404,
+        y + 29
+      );
+
+      ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = PALETTE.textBright;
+      ctx.fillText(
+        "Dose " + plantSettings.chemDosePct + "%  (Target " + chemicalTreatment.recommendedDosePct + "%)",
+        x + 404,
+        y + 56
+      );
+
+      ctx.font = "400 12px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#b4d2e0";
+      ctx.fillText(
+        "Used " + chemicalUsage.usedThisLevel.toFixed(1) + " L • Wasted " + chemicalTreatment.wastedLiters.toFixed(1) + " L • Progress " + Math.round(chemicalTreatment.progressPct) + "%",
+        x + 404,
+        y + 78
+      );
+
+      drawStatusBadge(x + 404, y + 96, chemicalTreatment.rating, cColor);
+      drawConsoleButton(actionBtn, "MATCH TGT [E]", chemicalTreatment.rating !== "EFFECTIVE", PALETTE.okGreen);
+    } else if (focus.type === "unit" && focusedUnit) {
       const unit = focusedUnit;
       const routeLabel =
         unit.phase === "pipe"
@@ -3229,25 +3433,31 @@
     ctx.fillText(plantSettings.pumpFlowPct + "%", x + 1012, y + 58);
     drawConsoleButton(btns[4], "+", plantSettings.pumpFlowPct < plantSettings.maxPct, PALETTE.accentCyan);
 
+    const chemCol = getChemRatingColor();
     ctx.textAlign = "left";
     ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("CHEM DOSE", x + 844, y + 89);
-    drawConsoleButton(btns[5], "−", plantSettings.chemDosePct > plantSettings.minPct, PALETTE.chemAmber);
+    ctx.fillStyle = chemCol;
+    ctx.fillText("CHEM " + chemicalTreatment.recommendedDosePct + "%", x + 844, y + 89);
+    drawConsoleButton(btns[5], "−", plantSettings.chemDosePct > plantSettings.chemMinPct, chemCol);
     ctx.textAlign = "center";
     ctx.font = "700 12px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.chemAmber;
+    ctx.fillStyle = chemCol;
     ctx.fillText(plantSettings.chemDosePct + "%", x + 1012, y + 90);
-    drawConsoleButton(btns[6], "+", plantSettings.chemDosePct < plantSettings.maxPct, PALETTE.chemAmber);
+    drawConsoleButton(btns[6], "+", plantSettings.chemDosePct < plantSettings.chemMaxPct, chemCol);
 
     ctx.textAlign = "left";
     ctx.font = "600 8.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = intakeSystem.warningText ? inColor : PALETTE.textDim;
-    ctx.fillText(
-      intakeSystem.warningText || "KEYS: ,. IN  •  ↑↓ PUMP  •  −= CHEM",
-      x + 844,
-      y + 119
-    );
+    const statusHint =
+      chemicalTreatment.rating !== "EFFECTIVE"
+        ? chemicalTreatment.feedbackText
+        : intakeSystem.warningText || "EFFECTIVE • ,. IN • ↑↓ PUMP • −= CHEM";
+    ctx.fillStyle =
+      chemicalTreatment.rating !== "EFFECTIVE"
+        ? chemCol
+        : intakeSystem.warningText
+          ? inColor
+          : PALETTE.okGreen;
+    ctx.fillText(statusHint, x + 844, y + 119);
 
     drawHudDivider(x + 1088, y + 18, h - 36);
     ctx.textAlign = "center";
@@ -3334,6 +3544,11 @@
       if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) {
         return { type: "button", id: b.id };
       }
+    }
+
+    // Check overhead Chemical Dosing Hopper
+    if (wx >= 206 && wx <= 286 && wy >= 170 && wy <= 264) {
+      return { type: "chem", id: "chem" };
     }
 
     // Check tracked water units next for crisp direct inspection
