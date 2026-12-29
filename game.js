@@ -155,6 +155,7 @@
       chemicalBurnRate: 1.55,
       maxEnergyKW: 160,
       baseEnergyKW: 74,
+      energyBudgetKWh: 280,
       stageEfficiencyDecay: 0.25,
       scoreMultiplier: 1.0,
     },
@@ -173,6 +174,7 @@
       chemicalBurnRate: 1.85,
       maxEnergyKW: 180,
       baseEnergyKW: 94,
+      energyBudgetKWh: 340,
       stageEfficiencyDecay: 0.4,
       scoreMultiplier: 1.25,
     },
@@ -191,6 +193,7 @@
       chemicalBurnRate: 2.05,
       maxEnergyKW: 200,
       baseEnergyKW: 112,
+      energyBudgetKWh: 400,
       stageEfficiencyDecay: 0.55,
       scoreMultiplier: 1.5,
     },
@@ -421,6 +424,11 @@
   const energy = {
     currentKW: 74,
     maxKW: 160,
+    pumpKW: 24,
+    treatmentKW: 50,
+    budgetKWh: 280,
+    reserveKWh: 280,
+    reserveRatio: 1.0,
     totalKWh: 0,
     loadRatio: 0.46,
     efficiency: 96,
@@ -700,9 +708,14 @@
 
     energy.maxKW = currentLevel.maxEnergyKW;
     energy.currentKW = currentLevel.baseEnergyKW;
+    energy.pumpKW = Math.round(currentLevel.baseEnergyKW * 0.35);
+    energy.treatmentKW = Math.round(currentLevel.baseEnergyKW * 0.65);
+    energy.budgetKWh = currentLevel.energyBudgetKWh;
+    energy.reserveKWh = currentLevel.energyBudgetKWh;
+    energy.reserveRatio = 1.0;
     energy.loadRatio = energy.currentKW / energy.maxKW;
     energy.efficiency = 96;
-    energy.status = "NOMINAL";
+    energy.status = "OPTIMAL";
 
     score.levelScore = 0;
     score.cleanWaterDelivered = 0;
@@ -1524,7 +1537,8 @@
   function completeCurrentLevel(isPreview) {
     const timeBonus = Math.round(timers.levelTimeRemaining * 15 * currentLevel.scoreMultiplier);
     const chemBonus = Math.round(chemicalUsage.reserve * 8 * currentLevel.scoreMultiplier);
-    score.levelScore += timeBonus + chemBonus;
+    const energyBonus = Math.round(energy.reserveKWh * 4 * currentLevel.scoreMultiplier);
+    score.levelScore += timeBonus + chemBonus + energyBonus;
     score.totalScore += score.levelScore;
     score.totalWaterDelivered += score.cleanWaterDelivered;
     chemicalUsage.totalUsed += chemicalUsage.usedThisLevel;
@@ -1615,27 +1629,41 @@
     const throttledCount = valves.filter((v) => !v.isOpen).length;
     const boostedCount = treatmentStages.filter((s) => s.boostTimer > 0).length;
     const flowSetting = plantSettings.pumpFlowPct / 100;
-    const intakeLoad = Math.max(0, (intakeSystem.effectiveRatePct - 100) / 100) * 32;
-    const flowLoad = getValveFlowMultiplier() * flowSetting * 18;
-    const headResistanceLoad = throttledCount * 11;
-    const boostLoad = boostedCount * 14;
-    const pulse = Math.sin(timers.worldTime * 1.6) * 4.5;
+    const valveMult = getValveFlowMultiplier();
 
-    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + boostLoad + intakeLoad + pulse;
-    energy.currentKW = clamp(targetKW, 20, energy.maxKW);
+    // Pumps draw quadratically more power at high speed + extra head resistance from throttled valves
+    const pumpDraw =
+      currentLevel.baseEnergyKW * 0.32 * (flowSetting * flowSetting) * (0.5 + 0.5 * valveMult) +
+      throttledCount * 11;
+
+    // Treatment equipment (aeration blowers, clarifier rake, UV-C lamps) scales with intake & boosts
+    const intakeLoad = Math.max(0, (intakeSystem.effectiveRatePct - 80) / 100) * 28;
+    const boostLoad = boostedCount * 18;
+    const pulse = Math.sin(timers.worldTime * 1.6) * 3.5;
+    const treatmentDraw = currentLevel.baseEnergyKW * 0.58 + intakeLoad + boostLoad;
+
+    energy.pumpKW = Math.round(pumpDraw);
+    energy.treatmentKW = Math.round(treatmentDraw);
+    energy.currentKW = clamp(pumpDraw + treatmentDraw + pulse, 20, energy.maxKW);
     energy.loadRatio = energy.currentKW / energy.maxKW;
     energy.efficiency = clamp(98 - throttledCount * 6.5 - (energy.loadRatio > 0.8 ? 4 : 0), 62, 99);
 
-    if (energy.loadRatio < 0.65) {
+    if (gameState === GAME_STATES.PLAYING) {
+      const usedKWh = (energy.currentKW * dt) / 18;
+      energy.totalKWh += usedKWh;
+      energy.reserveKWh = Math.max(0, energy.reserveKWh - usedKWh);
+    }
+
+    energy.reserveRatio = energy.budgetKWh > 0 ? energy.reserveKWh / energy.budgetKWh : 0;
+
+    if (energy.reserveRatio < 0.22) {
+      energy.status = "LOW POWER";
+    } else if (energy.loadRatio < 0.65) {
       energy.status = "OPTIMAL";
     } else if (energy.loadRatio < 0.85) {
       energy.status = "HIGH LOAD";
     } else {
       energy.status = "PEAK";
-    }
-
-    if (gameState === GAME_STATES.PLAYING) {
-      energy.totalKWh += (energy.currentKW * dt) / 18; // scaled for visible shift readout
     }
   }
 
@@ -1787,6 +1815,10 @@
     }
     if (chemicalUsage.reserve <= 0) {
       failCurrentLevel("Treatment chemical reserves were exhausted before shift completion.");
+      return;
+    }
+    if (energy.reserveKWh <= 0) {
+      failCurrentLevel("Facility power reserves were exhausted before shift completion.");
       return;
     }
     if (timers.levelTimeRemaining <= 0) {
@@ -3095,20 +3127,22 @@
       y + 64
     );
 
-    // 4. Dedicated Energy Display
+    // 4. Dedicated Energy Display (Finite Reserve + Live Pump/Equipment Draw)
     drawHudDivider(x + 594, y + 16, h - 32);
+    const reserveCol =
+      energy.reserveRatio > 0.45 ? PALETTE.energyYellow : energy.reserveRatio > 0.22 ? PALETTE.warnAmber : PALETTE.alertRed;
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.energyYellow;
     ctx.fillText("⚡ ENERGY", x + 612, y + 24);
     ctx.textAlign = "right";
-    ctx.fillStyle = energyColor;
-    ctx.fillText(Math.round(energy.currentKW) + "/" + energy.maxKW + " kW", x + 784, y + 24);
-    drawSegmentedBar(x + 612, y + 36, 172, 10, 10, energy.loadRatio, energyColor);
+    ctx.fillStyle = reserveCol;
+    ctx.fillText(Math.round(energy.reserveKWh) + "/" + energy.budgetKWh + " kWh", x + 784, y + 24);
+    drawSegmentedBar(x + 612, y + 36, 172, 10, 10, energy.reserveRatio, reserveCol);
     ctx.textAlign = "left";
     ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillStyle = energy.status === "LOW POWER" || energy.status === "PEAK" ? reserveCol : PALETTE.textDim;
     ctx.fillText(
-      energy.totalKWh.toFixed(1) + " kWh • " + energy.status,
+      "P:" + energy.pumpKW + " EQ:" + energy.treatmentKW + " kW • " + energy.status,
       x + 612,
       y + 64
     );
