@@ -379,6 +379,39 @@
     { id: "v5", code: "V5", name: "City Output Valve", x: 1212, y: 416, summary: "Controls purified water exiting the Output Tank to municipal supply." },
   ];
 
+  // Level 2+ Branching Pipes & Additional Control Valves (Phase 12)
+  const BRANCH_PIPES = [
+    {
+      id: "b_bypass",
+      color: "#2ec2d9",
+      points: [
+        { x: 357, y: 314 },
+        { x: 357, y: 266 },
+        { x: 849, y: 266 },
+        { x: 849, y: 314 },
+      ],
+      valveId: "v6",
+      tag: "BYPASS",
+    },
+    {
+      id: "b_recirc",
+      color: "#52e2f7",
+      points: [
+        { x: 1090, y: 502 },
+        { x: 1090, y: 524 },
+        { x: 603, y: 524 },
+        { x: 603, y: 502 },
+      ],
+      valveId: "v7",
+      tag: "RECIRC",
+    },
+  ];
+
+  const EXTRA_VALVE_TEMPLATES = [
+    { id: "v6", code: "V6", name: "Clarifier Bypass Valve", x: 603, y: 266, summary: "Routes Aeration flow directly to Filter (+18% speed, -1.4% purity)." },
+    { id: "v7", code: "V7", name: "Output Recirculation Valve", x: 846, y: 524, summary: "Loops Output water back to Clarifier (+1.2% purity, +12 kW power)." },
+  ];
+
   // ---------------------------------------------------------------------------
   // 4. Clearly Named Game Variables
   // ---------------------------------------------------------------------------
@@ -634,25 +667,40 @@
   // 6. Data Builders & Persistence Helpers
   // ---------------------------------------------------------------------------
   function createTreatmentStages(startingLevel) {
-    return STAGE_TEMPLATES.map((tpl, index) => ({
-      ...tpl,
-      waterLevel: clamp(startingLevel + (2 - index) * 3, 35, 92),
-      efficiency: 98.5 - index * 0.3,
-      load: 0.45,
-      isActive: true,
-      boostTimer: 0,
-      cooldownTimer: 0,
-      pulseTimer: 0,
-    }));
+    return STAGE_TEMPLATES.map((tpl, index) => {
+      // Level 2+ uses a more complex multi-elevation chamber arrangement
+      let yOffset = 0;
+      if (currentLevelIndex >= 1) {
+        if (tpl.id === "clarifier") {
+          yOffset = -12;
+        } else if (tpl.id === "filter") {
+          yOffset = 10;
+        }
+      }
+      return {
+        ...tpl,
+        y: tpl.y + yOffset,
+        waterLevel: clamp(startingLevel + (2 - index) * 3, 35, 92),
+        efficiency: 98.5 - index * 0.3,
+        load: 0.45,
+        isActive: true,
+        boostTimer: 0,
+        cooldownTimer: 0,
+        pulseTimer: 0,
+      };
+    });
   }
 
   function createValves() {
-    return VALVE_TEMPLATES.map((tpl) => ({
+    const baseList = currentLevelIndex >= 1
+      ? VALVE_TEMPLATES.concat(EXTRA_VALVE_TEMPLATES)
+      : VALVE_TEMPLATES;
+    return baseList.map((tpl) => ({
       ...tpl,
-      isOpen: true,
-      openRatio: 1.0, // 1.0 = OPEN, 0.55 = THROTTLED
-      wheelAngle: 0,
-      status: "OPEN",
+      isOpen: tpl.id === "v6" ? false : true,
+      openRatio: tpl.id === "v6" ? 0.0 : 1.0,
+      wheelAngle: tpl.id === "v6" ? Math.PI * 0.5 : 0,
+      status: tpl.id === "v6" ? "THROTTLED" : "OPEN",
     }));
   }
 
@@ -661,10 +709,18 @@
       return 1;
     }
     let sum = 0;
+    let count = 0;
     for (let i = 0; i < valves.length; i++) {
+      if (valves[i].id === "v6" || valves[i].id === "v7") {
+        continue;
+      }
       sum += valves[i].openRatio;
+      count += 1;
     }
-    return sum / valves.length;
+    const base = count > 0 ? sum / count : 1;
+    const v6 = valves.find((v) => v.id === "v6");
+    const bypassBoost = v6 && v6.isOpen ? 0.18 : 0;
+    return clamp(base + bypassBoost, 0.35, 1.25);
   }
 
   function loadBestScore() {
@@ -1677,9 +1733,12 @@
     const valveMult = getValveFlowMultiplier();
 
     // Pumps draw quadratically more power at high speed + extra head resistance from throttled valves
+    const v7 = valves.find((v) => v.id === "v7");
+    const recircDraw = v7 && v7.isOpen ? 12 : 0;
     const pumpDraw =
       currentLevel.baseEnergyKW * 0.32 * (flowSetting * flowSetting) * (0.5 + 0.5 * valveMult) +
-      throttledCount * 11;
+      throttledCount * 11 +
+      recircDraw;
 
     // Treatment equipment (aeration blowers, clarifier rake, UV-C lamps) scales with intake & boosts
     const intakeLoad = Math.max(0, (intakeSystem.effectiveRatePct - 80) / 100) * 28;
@@ -1782,8 +1841,11 @@
 
     const avgEff = efficiencySum / treatmentStages.length;
     const chemFactor = chemicalUsage.reserve > 10 ? 1.0 : 0.94;
+    const v6 = valves.find((v) => v.id === "v6");
+    const v7 = valves.find((v) => v.id === "v7");
+    const branchPurityDelta = (v6 && v6.isOpen ? -1.4 : 0) + (v7 && v7.isOpen ? 1.2 : 0);
     score.currentPurity = clamp(
-      avgEff * 1.01 * chemFactor - intakeSystem.purityPenalty + chemicalTreatment.purityImpact,
+      avgEff * 1.01 * chemFactor - intakeSystem.purityPenalty + chemicalTreatment.purityImpact + branchPurityDelta,
       78,
       99.9
     );
@@ -2465,6 +2527,36 @@
         ctx.textAlign = "center";
         ctx.fillStyle = "rgba(136, 246, 255, 0.92)";
         ctx.fillText("OUT →", p.tagX, p.tagY);
+        ctx.restore();
+      }
+    }
+
+    // Level 2+ Branching Pipes (Bypass & Recirculation Loop)
+    if (currentLevelIndex >= 1) {
+      for (let i = 0; i < BRANCH_PIPES.length; i++) {
+        const bp = BRANCH_PIPES[i];
+        const v = valves.find((val) => val.id === bp.valveId);
+        const isOpen = v ? v.isOpen : false;
+
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = PALETTE.pipeFlange;
+        ctx.lineWidth = 14;
+        strokePolyline(bp.points);
+
+        ctx.strokeStyle = isOpen ? bp.color : "rgba(45, 72, 88, 0.55)";
+        ctx.lineWidth = 8;
+        strokePolyline(bp.points);
+
+        if (isOpen) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([5, 14]);
+          ctx.lineDashOffset = -flowOffset;
+          strokePolyline(bp.points);
+          ctx.setLineDash([]);
+        }
         ctx.restore();
       }
     }
