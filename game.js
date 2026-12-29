@@ -485,6 +485,16 @@
     stepTimer: 0,
   };
 
+  // Targeted ranges & limits for chemical consumption and energy usage (Phase 15)
+  const RESOURCE_LIMITS = {
+    CHEM_WARN_PCT: 25,
+    ENERGY_LOAD_WARN_RATIO: 0.8,
+    ENERGY_RESERVE_WARN_PCT: 25,
+    WARNING_COOLDOWN_SEC: 4.5,
+  };
+
+  let resourceWarningCooldown = 0;
+
   // Final Output Tank water quality & resource-limit rules (Phase 10)
   const outputRules = {
     qualityOk: true,
@@ -1651,7 +1661,10 @@
     const timeBonus = Math.round(timers.levelTimeRemaining * 15 * currentLevel.scoreMultiplier);
     const chemBonus = Math.round(chemicalUsage.reserve * 8 * currentLevel.scoreMultiplier);
     const energyBonus = Math.round(energy.reserveKWh * 4 * currentLevel.scoreMultiplier);
-    score.levelScore += timeBonus + chemBonus + energyBonus;
+    const efficiencyBonus = outputRules.chemOk && outputRules.energyOk
+      ? Math.round(250 * currentLevel.scoreMultiplier)
+      : 0;
+    score.levelScore += timeBonus + chemBonus + energyBonus + efficiencyBonus;
     score.totalScore += score.levelScore;
     score.totalWaterDelivered += score.cleanWaterDelivered;
     chemicalUsage.totalUsed += chemicalUsage.usedThisLevel;
@@ -1692,6 +1705,7 @@
     updateIntakeSystem(dt);
     evaluateChemicalTreatment(dt);
     evaluateOutputTankRules();
+    checkResourceWarnings(dt);
     updateTutorial(dt);
     updateDynamicRouteShift(dt);
     updateParticles(dt, animDt);
@@ -2059,6 +2073,27 @@
     ctx.fillStyle = tutorial.step >= 4 ? PALETTE.okGreen : PALETTE.textBright;
     ctx.fillText(msg, WORLD.WIDTH * 0.5, by + bh * 0.5 + 0.5);
     ctx.restore();
+  }
+
+  function checkResourceWarnings(dt) {
+    if (gameState !== GAME_STATES.PLAYING) {
+      return;
+    }
+    if (resourceWarningCooldown > 0) {
+      resourceWarningCooldown = Math.max(0, resourceWarningCooldown - dt);
+      return;
+    }
+    const chemPct = chemicalUsage.budget > 0 ? (chemicalUsage.reserve / chemicalUsage.budget) * 100 : 0;
+    if (chemPct > 0 && chemPct <= RESOURCE_LIMITS.CHEM_WARN_PCT) {
+      resourceWarningCooldown = RESOURCE_LIMITS.WARNING_COOLDOWN_SEC;
+      showFeedback("WARN: CHEM RESERVE <25%!", PALETTE.warnAmber);
+    } else if (energy.reserveRatio > 0 && energy.reserveRatio * 100 <= RESOURCE_LIMITS.ENERGY_RESERVE_WARN_PCT) {
+      resourceWarningCooldown = RESOURCE_LIMITS.WARNING_COOLDOWN_SEC;
+      showFeedback("WARN: POWER RESERVE <25%!", PALETTE.warnAmber);
+    } else if (energy.loadRatio >= RESOURCE_LIMITS.ENERGY_LOAD_WARN_RATIO) {
+      resourceWarningCooldown = RESOURCE_LIMITS.WARNING_COOLDOWN_SEC;
+      showFeedback("WARN: HIGH POWER LOAD >80%!", PALETTE.warnAmber);
+    }
   }
 
   function evaluateOutputTankRules() {
