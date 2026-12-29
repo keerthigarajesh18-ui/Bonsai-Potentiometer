@@ -436,6 +436,16 @@
     status: "NOMINAL",
   };
 
+  // Final Output Tank water quality & resource-limit rules (Phase 10)
+  const outputRules = {
+    qualityOk: true,
+    chemOk: true,
+    energyOk: true,
+    allCompliant: true,
+    statusText: "COMPLIANT",
+    badgeColor: PALETTE.okGreen,
+  };
+
   const score = {
     levelScore: 0,
     totalScore: 0,
@@ -1087,12 +1097,13 @@
             enforceUnitBounds(unit);
             surviving.push(unit);
           } else {
-            // Exited the final city output pipe: reject untreated water
+            // Exited the final city output pipe: enforce Output Tank quality & resource rules
             const minPassPurity = currentLevel.targetPurity - 4;
             if (unit.isFiltered && unit.purity >= minPassPurity) {
               waterUnitStats.completedTotal += 1;
               if (isActiveShift) {
-                score.levelScore += Math.round(28 * currentLevel.scoreMultiplier);
+                const pts = outputRules.allCompliant ? 45 : 18;
+                score.levelScore += Math.round(pts * currentLevel.scoreMultiplier);
               }
             } else {
               waterUnitStats.rejectedTotal += 1;
@@ -1599,6 +1610,7 @@
 
     updateIntakeSystem(dt);
     evaluateChemicalTreatment(dt);
+    evaluateOutputTankRules();
     updateParticles(dt, animDt);
     updateValves(dt);
     updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
@@ -1810,6 +1822,32 @@
         (intakeSystem.status === "OPTIMAL" ? 1.08 : 0.88) *
         (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
       score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
+    }
+  }
+
+  function evaluateOutputTankRules() {
+    outputRules.qualityOk = score.currentPurity >= currentLevel.targetPurity;
+    outputRules.chemOk =
+      chemicalUsage.reserve > chemicalUsage.budget * 0.15 &&
+      chemicalTreatment.rating !== "OVER-DOSED";
+    outputRules.energyOk =
+      energy.currentKW <= energy.maxKW * 0.85 &&
+      energy.reserveRatio > 0.15;
+
+    outputRules.allCompliant = outputRules.qualityOk && outputRules.chemOk && outputRules.energyOk;
+
+    if (outputRules.allCompliant) {
+      outputRules.statusText = "COMPLIANT +PTS";
+      outputRules.badgeColor = PALETTE.okGreen;
+    } else if (!outputRules.qualityOk) {
+      outputRules.statusText = "LOW QUALITY";
+      outputRules.badgeColor = PALETTE.alertRed;
+    } else if (!outputRules.chemOk) {
+      outputRules.statusText = "CHEM LIMIT";
+      outputRules.badgeColor = PALETTE.warnAmber;
+    } else {
+      outputRules.statusText = "POWER LIMIT";
+      outputRules.badgeColor = PALETTE.warnAmber;
     }
   }
 
@@ -3013,19 +3051,18 @@
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
 
-    // Simple Water Quality Indicator badge on Filter Chamber
-    const qInfo = getWaterQualityInfo(score.currentPurity);
+    // Final Output Tank Compliance Badge (Quality + Chem + Energy limits)
     ctx.save();
     ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(8, 22, 34, 0.9)";
-    ctx.strokeStyle = qInfo.color;
+    ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+    ctx.strokeStyle = outputRules.badgeColor;
     ctx.lineWidth = 1.2;
-    drawRoundedRect(stage.x + stage.w * 0.5 - 48, stage.y + 16, 96, 17, 5);
+    drawRoundedRect(stage.x + stage.w * 0.5 - 56, stage.y + 16, 112, 17, 5);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = qInfo.color;
-    ctx.fillText("QUALITY: " + qInfo.label, stage.x + stage.w * 0.5, stage.y + 27.5);
+    ctx.fillStyle = outputRules.badgeColor;
+    ctx.fillText(outputRules.statusText, stage.x + stage.w * 0.5, stage.y + 27.5);
     ctx.restore();
   }
 
