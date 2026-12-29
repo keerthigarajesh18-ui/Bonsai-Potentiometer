@@ -10,12 +10,12 @@
   <main id="app" class="app-shell" aria-label="AquaWorks Water Treatment Facility Game">
     <canvas id="gameCanvas" aria-label="Interactive 2D Water Treatment Facility Canvas"></canvas>
 
-    <!-- Title Screen Overlay -->
+    <!-- TITLE SCREEN -->
     <section id="titleOverlay" class="overlay title-overlay" aria-labelledby="gameTitle">
-      <div class="title-card">
+      <div class="state-card title-card">
         <div class="brand-badge">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>PHASE 01 &bull; FACILITY ONLINE</span>
+          <span>PHASE 02 &bull; STATE SYSTEM ONLINE</span>
         </div>
 
         <h1 id="gameTitle" class="game-title">
@@ -23,11 +23,26 @@
         </h1>
         <p class="game-subtitle">Water Treatment Facility</p>
         <p class="game-tagline">
-          Single-screen 2D plant simulation &mdash; monitor raw intake through aeration,
-          clarification, filtration, and UV clearwell distribution.
+          Operate all 5 treatment stages across 3 escalating plant shifts.
+          Keep water levels balanced, track chemical usage, and hit purity targets.
         </p>
 
-        <div class="title-actions">
+        <div class="card-meta-row" aria-label="Campaign Overview">
+          <div class="meta-chip">
+            <span class="meta-label">Shifts</span>
+            <strong id="titleLevelCount" class="meta-value">3 Levels</strong>
+          </div>
+          <div class="meta-chip">
+            <span class="meta-label">Stages</span>
+            <strong class="meta-value">5 Basins</strong>
+          </div>
+          <div class="meta-chip">
+            <span class="meta-label">Best Score</span>
+            <strong id="titleBestScore" class="meta-value">0</strong>
+          </div>
+        </div>
+
+        <div class="card-actions">
           <button id="startBtn" class="btn-primary" type="button">
             <span class="btn-icon" aria-hidden="true">&#9654;</span>
             <span>Start Plant</span>
@@ -35,22 +50,26 @@
         </div>
 
         <p class="control-hint">
-          Press <kbd>Enter</kbd> or <kbd>Space</kbd> to launch &bull; Click any stage to inspect
+          Press <kbd>Enter</kbd> or <kbd>Space</kbd> to start &bull; Click any stage to inspect
         </p>
       </div>
     </section>
 
-    <!-- Minimal Active Controls Overlay (only visible while running / paused) -->
+    <!-- ACTIVE HUD CONTROLS (visible during playing / paused) -->
     <header id="hudControls" class="hud-controls is-hidden" aria-label="Facility Controls">
       <div class="hud-brand">
         <span id="hudStatusDot" class="status-dot status-live" aria-hidden="true"></span>
         <span class="hud-title">AQUAWORKS</span>
-        <span id="hudModePill" class="mode-pill">RUNNING</span>
+        <span id="hudLevelPill" class="level-pill">LVL 1 / 3</span>
+        <span id="hudModePill" class="mode-pill">PLAYING</span>
       </div>
 
       <div class="hud-actions">
         <button id="pauseBtn" class="btn-hud" type="button" aria-pressed="false" title="Pause or resume simulation (P)">
           Pause
+        </button>
+        <button id="restartBtn" class="btn-hud btn-hud-ghost" type="button" title="Restart current level (R)">
+          Restart
         </button>
         <button id="titleBtn" class="btn-hud btn-hud-ghost" type="button" title="Return to title screen (Esc)">
           Title
@@ -58,17 +77,155 @@
       </div>
     </header>
 
-    <!-- Pause Banner Overlay -->
-    <div id="pauseOverlay" class="overlay pause-overlay is-hidden" aria-live="polite">
-      <div class="pause-card">
-        <p class="pause-kicker">SIMULATION PAUSED</p>
-        <h2 class="pause-heading">Plant Standby</h2>
-        <div class="pause-actions">
+    <!-- PAUSED OVERLAY -->
+    <section id="pauseOverlay" class="overlay pause-overlay is-hidden" aria-labelledby="pauseHeading" aria-live="polite">
+      <div class="state-card pause-card">
+        <p class="state-kicker kicker-warn">SIMULATION PAUSED</p>
+        <h2 id="pauseHeading" class="state-heading">Plant Standby</h2>
+        <p id="pauseSubtext" class="state-subtext">Shift timer and treatment flow are paused.</p>
+
+        <div class="card-actions">
           <button id="resumeBtn" class="btn-primary" type="button">Resume</button>
+          <button id="pauseRestartBtn" class="btn-secondary" type="button">Restart Level</button>
           <button id="pauseTitleBtn" class="btn-secondary" type="button">Title Screen</button>
         </div>
+
+        <div class="preview-bar" aria-label="Preview Phase 02 State Screens">
+          <span class="preview-label">Preview Screens:</span>
+          <button id="previewCompleteBtn" class="btn-preview" type="button">Level Complete</button>
+          <button id="previewWinBtn" class="btn-preview" type="button">Win</button>
+          <button id="previewLoseBtn" class="btn-preview" type="button">Lose</button>
+        </div>
       </div>
-    </div>
+    </section>
+
+    <!-- LEVEL COMPLETE OVERLAY -->
+    <section id="levelCompleteOverlay" class="overlay result-overlay is-hidden" aria-labelledby="levelCompleteHeading" aria-live="polite">
+      <div class="state-card result-card card-complete">
+        <p id="completeKicker" class="state-kicker kicker-ok">SHIFT TARGET ACHIEVED</p>
+        <h2 id="levelCompleteHeading" class="state-heading">Level Complete</h2>
+        <p id="completeSubtitle" class="state-subtext">Facility met purity and delivery targets.</p>
+
+        <dl class="stats-grid">
+          <div class="stat-box">
+            <dt>Level Score</dt>
+            <dd id="completeLevelScore">0</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Total Score</dt>
+            <dd id="completeTotalScore">0</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Water Level</dt>
+            <dd id="completeWaterLevel">0%</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Chemical Used</dt>
+            <dd id="completeChemUsed">0 L</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Delivered</dt>
+            <dd id="completeDelivered">0 L</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Time Left</dt>
+            <dd id="completeTimeLeft">00:00</dd>
+          </div>
+        </dl>
+
+        <div class="card-actions">
+          <button id="nextLevelBtn" class="btn-primary" type="button">Next Level</button>
+          <button id="completeReplayBtn" class="btn-secondary" type="button">Replay Level</button>
+          <button id="completeTitleBtn" class="btn-secondary" type="button">Title</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- WIN OVERLAY -->
+    <section id="winOverlay" class="overlay result-overlay is-hidden" aria-labelledby="winHeading" aria-live="polite">
+      <div class="state-card result-card card-win">
+        <p class="state-kicker kicker-win">ALL SHIFTS CLEARED</p>
+        <h2 id="winHeading" class="state-heading">Facility Victory</h2>
+        <p class="state-subtext">
+          Every treatment shift succeeded. Clean municipal water reached the city safely.
+        </p>
+
+        <dl class="stats-grid">
+          <div class="stat-box">
+            <dt>Final Score</dt>
+            <dd id="winFinalScore">0</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Best Score</dt>
+            <dd id="winBestScore">0</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Avg Purity</dt>
+            <dd id="winPurity">99.8%</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Total Chem</dt>
+            <dd id="winChemUsed">0 L</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Total Water</dt>
+            <dd id="winWaterDelivered">0 L</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Total Time</dt>
+            <dd id="winTotalTime">00:00</dd>
+          </div>
+        </dl>
+
+        <div class="card-actions">
+          <button id="winPlayAgainBtn" class="btn-primary" type="button">Play Again</button>
+          <button id="winTitleBtn" class="btn-secondary" type="button">Title Screen</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOSE OVERLAY -->
+    <section id="loseOverlay" class="overlay result-overlay is-hidden" aria-labelledby="loseHeading" aria-live="polite">
+      <div class="state-card result-card card-lose">
+        <p class="state-kicker kicker-lose">FACILITY ALERT</p>
+        <h2 id="loseHeading" class="state-heading">Shift Failed</h2>
+        <p id="loseReason" class="state-subtext">
+          Critical threshold breached before shift target was met.
+        </p>
+
+        <dl class="stats-grid">
+          <div class="stat-box">
+            <dt>Reached Level</dt>
+            <dd id="loseLevel">1 / 3</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Score</dt>
+            <dd id="loseScore">0</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Water Level</dt>
+            <dd id="loseWaterLevel">0%</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Chemical Left</dt>
+            <dd id="loseChemLeft">0%</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Delivered</dt>
+            <dd id="loseDelivered">0 L</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Elapsed Time</dt>
+            <dd id="loseElapsed">00:00</dd>
+          </div>
+        </dl>
+
+        <div class="card-actions">
+          <button id="loseRetryBtn" class="btn-primary btn-retry" type="button">Retry Level</button>
+          <button id="loseTitleBtn" class="btn-secondary" type="button">Title Screen</button>
+        </div>
+      </div>
+    </section>
   </main>
 
   <script src="game.js"></script>
