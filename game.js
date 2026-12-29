@@ -3742,6 +3742,22 @@
     ctx.restore();
   }
 
+  function getConciseSystemMessage() {
+    if (energy.status === "LOW POWER" || energy.reserveRatio <= 0.22) {
+      return { text: "LOW ENERGY — REDUCE PUMP FLOW", color: PALETTE.alertRed };
+    }
+    if (!outputRules.qualityOk || score.currentPurity < currentLevel.targetPurity - 4) {
+      return { text: "QUALITY LOW — CHECK CHEM & FILTER", color: PALETTE.alertRed };
+    }
+    if (chemicalTreatment.rating !== "EFFECTIVE") {
+      return { text: "INEFFICIENT — " + chemicalTreatment.feedbackText, color: getChemRatingColor() };
+    }
+    if (intakeSystem.status !== "OPTIMAL") {
+      return { text: "INEFFICIENT — " + (intakeSystem.warningText || "ADJUST INTAKE"), color: getIntakeStatusColor() };
+    }
+    return { text: "TREATMENT OPTIMAL — OUTPUT COMPLIANT", color: PALETTE.okGreen };
+  }
+
   function drawControlDeckPanel() {
     const x = HUD_LAYOUT.SIDE_MARGIN;
     const y = HUD_LAYOUT.CONSOLE_Y;
@@ -3860,13 +3876,20 @@
     } else {
       const stage = treatmentStages.find((s) => s.id === focus.id) || treatmentStages[0];
       const ready = stage.cooldownTimer <= 0;
-      const btnText = ready ? "BOOST [E]" : "WAIT " + stage.cooldownTimer.toFixed(1) + "s";
+      const equipState = !stage.isActive
+        ? "INACTIVE"
+        : !ready
+          ? "UNAVAILABLE"
+          : stage.boostTimer > 0
+            ? "ACTIVE • BOOST"
+            : "SELECTED • ACTIVE";
+      const btnText = ready ? "BOOST [E]" : "UNAVAIL " + stage.cooldownTimer.toFixed(1) + "s";
 
       ctx.textAlign = "left";
       ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = stage.boostTimer > 0 ? PALETTE.okGreen : PALETTE.accentCyan;
+      ctx.fillStyle = !ready ? PALETTE.textDim : stage.boostTimer > 0 ? PALETTE.okGreen : PALETTE.accentCyan;
       ctx.fillText(
-        "SELECTED " + stage.code + " • " + stage.status + " • EFF " + stage.efficiency.toFixed(1) + "%",
+        equipState + " • " + stage.code + " • EFF " + stage.efficiency.toFixed(1) + "%",
         x + 404,
         y + 29
       );
@@ -3932,19 +3955,11 @@
     ctx.fillText(plantSettings.chemDosePct + "%", x + 1012, y + 90);
     drawConsoleButton(btns[6], "+", plantSettings.chemDosePct < plantSettings.chemMaxPct, chemCol);
 
+    const sysMsg = getConciseSystemMessage();
     ctx.textAlign = "left";
-    ctx.font = "600 8.5px 'Cascadia Code', Consolas, monospace";
-    const statusHint =
-      chemicalTreatment.rating !== "EFFECTIVE"
-        ? chemicalTreatment.feedbackText
-        : intakeSystem.warningText || "EFFECTIVE • ,. IN • ↑↓ PUMP • −= CHEM";
-    ctx.fillStyle =
-      chemicalTreatment.rating !== "EFFECTIVE"
-        ? chemCol
-        : intakeSystem.warningText
-          ? inColor
-          : PALETTE.okGreen;
-    ctx.fillText(statusHint, x + 844, y + 119);
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = sysMsg.color;
+    ctx.fillText(sysMsg.text, x + 844, y + 119);
 
     drawHudDivider(x + 1088, y + 18, h - 36);
     ctx.textAlign = "center";
