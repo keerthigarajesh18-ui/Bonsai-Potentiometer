@@ -469,6 +469,15 @@
     status: "NOMINAL",
   };
 
+  // Level 3 Dynamic / Movable Pipe Route State (Phase 13)
+  const routeShift = {
+    active: false,
+    mode: "A", // "A" (Standard) | "B" (Elevated)
+    intervalSec: 14,
+    timerSec: 14,
+    warningWindowSec: 3.5,
+  };
+
   // Level 1 Calm Tutorial Guide (Phase 11)
   const tutorial = {
     active: true,
@@ -827,6 +836,11 @@
     tutorial.active = currentLevelIndex === 0;
     tutorial.step = 0;
     tutorial.stepTimer = 0;
+
+    routeShift.active = currentLevelIndex >= 2;
+    routeShift.mode = "A";
+    routeShift.timerSec = routeShift.intervalSec;
+    applyRouteLayout("A");
 
     resetWaterUnits();
     seedInitialWaterUnits();
@@ -1679,6 +1693,7 @@
     evaluateChemicalTreatment(dt);
     evaluateOutputTankRules();
     updateTutorial(dt);
+    updateDynamicRouteShift(dt);
     updateParticles(dt, animDt);
     updateValves(dt);
     updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
@@ -1897,6 +1912,92 @@
         (chemicalTreatment.rating === "EFFECTIVE" ? 1.12 : 0.86);
       score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
     }
+  }
+
+  function applyRouteLayout(mode) {
+    // Shift PIPES[3] (Clarifier->Filter) and PIPES[4] (Filter->Output) + their valves V3/V4
+    const p3y = mode === "B" ? 356 : 396;
+    const p4y = mode === "B" ? 446 : 408;
+
+    PIPES[3].points[2].y = p3y;
+    PIPES[3].points[3].y = p3y;
+    PIPES[4].points[2].y = p4y;
+    PIPES[4].points[3].y = p4y;
+
+    const v3 = valves.find((v) => v.id === "v3");
+    const v4 = valves.find((v) => v.id === "v4");
+    if (v3) {
+      v3.y = p3y;
+    }
+    if (v4) {
+      v4.y = p4y;
+    }
+
+    // Re-sync any water units currently inside PIPES[3] or PIPES[4] so routing stays consistent
+    for (let i = 0; i < waterUnits.length; i++) {
+      const u = waterUnits[i];
+      if (u.phase === "pipe" && (u.routeIndex === 3 || u.routeIndex === 4)) {
+        const pts = PIPES[u.routeIndex].points;
+        const idx = clamp(u.segmentIndex, 0, pts.length - 2);
+        const a = pts[idx];
+        const b = pts[idx + 1];
+        u.x = a.x + (b.x - a.x) * u.segmentT;
+        u.y = a.y + (b.y - a.y) * u.segmentT;
+        enforceUnitBounds(u);
+      } else if (u.phase === "chamber" && (u.stageIndex === 2 || u.stageIndex === 3 || u.stageIndex === 4)) {
+        const inPipe = PIPES[u.stageIndex];
+        const outPipe = PIPES[u.stageIndex + 1];
+        u.entryX = inPipe.points[inPipe.points.length - 1].x;
+        u.entryY = inPipe.points[inPipe.points.length - 1].y;
+        u.exitX = outPipe.points[0].x;
+        u.exitY = outPipe.points[0].y;
+        positionUnitInChamber(u);
+      }
+    }
+  }
+
+  function updateDynamicRouteShift(dt) {
+    if (!routeShift.active || gameState !== GAME_STATES.PLAYING) {
+      return;
+    }
+    routeShift.timerSec -= dt;
+    if (routeShift.timerSec <= 0) {
+      routeShift.mode = routeShift.mode === "A" ? "B" : "A";
+      routeShift.timerSec = routeShift.intervalSec;
+      applyRouteLayout(routeShift.mode);
+      showFeedback("ROUTE SHIFTED TO " + routeShift.mode, PALETTE.accentCyan);
+    }
+  }
+
+  function drawRouteShiftBanner() {
+    if (!routeShift.active || gameState !== GAME_STATES.PLAYING) {
+      return;
+    }
+    const isWarning = routeShift.timerSec <= routeShift.warningWindowSec;
+    const nextMode = routeShift.mode === "A" ? "B" : "A";
+    const text = isWarning
+      ? "ROUTE SHIFTING TO " + nextMode + " IN " + routeShift.timerSec.toFixed(1) + "s..."
+      : "ADVANCED LAYOUT • ROUTE " + routeShift.mode + " ACTIVE  (NEXT SHIFT " + Math.ceil(routeShift.timerSec) + "s)";
+
+    const bw = 470;
+    const bh = 24;
+    const bx = (WORLD.WIDTH - bw) * 0.5;
+    const by = 204;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 26, 40, 0.9)";
+    ctx.strokeStyle = isWarning ? PALETTE.warnAmber : PALETTE.accentCyan;
+    ctx.lineWidth = isWarning ? 1.6 : 1.2;
+    drawRoundedRect(bx, by, bw, bh, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = isWarning ? PALETTE.warnAmber : PALETTE.textBright;
+    ctx.fillText(text, WORLD.WIDTH * 0.5, by + bh * 0.5 + 0.5);
+    ctx.restore();
   }
 
   function updateTutorial(dt) {
@@ -3852,6 +3953,7 @@
     drawAllValves();
     drawWaterUnitTrackerBar();
     drawTutorialBanner();
+    drawRouteShiftBanner();
     drawShiftTelemetryStrip();
     drawControlDeckPanel();
 
