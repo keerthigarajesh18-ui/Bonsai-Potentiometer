@@ -471,6 +471,26 @@
     stepPct: 10,
   };
 
+  // Dedicated Intake Regulator System (Phase 06)
+  const intakeSystem = {
+    gateOpenPct: 100, // Player-adjustable 30%–160%
+    minGatePct: 30,
+    maxGatePct: 160,
+    stepPct: 10,
+    optimalMinPct: 80,
+    optimalMaxPct: 115,
+    surgeThresholdPct: 135,
+    riverWavePct: 0,
+    effectiveRatePct: 100,
+    currentFlowLps: 420,
+    status: "OPTIMAL", // "LOW" | "OPTIMAL" | "HIGH" | "SURGE"
+    efficiencyImpact: 0,
+    purityPenalty: 0,
+    warningText: "",
+    stressSeconds: 0,
+    gateVisualOpen: 1.0,
+  };
+
   // Input guard state to prevent accidental rapid/repeated actions
   const inputGuard = {
     lastValveActionMs: 0,
@@ -674,6 +694,18 @@
     hoveredTarget = null;
     plantSettings.pumpFlowPct = 100;
     plantSettings.chemDosePct = 100;
+
+    intakeSystem.gateOpenPct = 100;
+    intakeSystem.riverWavePct = 0;
+    intakeSystem.effectiveRatePct = 100;
+    intakeSystem.currentFlowLps = currentLevel.intakeFlowRate * 10;
+    intakeSystem.status = "OPTIMAL";
+    intakeSystem.efficiencyImpact = 0;
+    intakeSystem.purityPenalty = 0;
+    intakeSystem.warningText = "";
+    intakeSystem.stressSeconds = 0;
+    intakeSystem.gateVisualOpen = 1.0;
+
     feedbackBanner.text = "";
     feedbackBanner.timer = 0;
 
@@ -907,9 +939,78 @@
     waterUnitStats.activeCount = waterUnits.length;
   }
 
+  function getIntakeStatusColor() {
+    switch (intakeSystem.status) {
+      case "OPTIMAL":
+        return PALETTE.okGreen;
+      case "SURGE":
+        return PALETTE.alertRed;
+      default:
+        return PALETTE.warnAmber; // LOW or HIGH
+    }
+  }
+
+  function updateIntakeSystem(dt) {
+    // Natural river flow fluctuation scales up across levels
+    const waveAmp = 4 + currentLevelIndex * 3.5;
+    intakeSystem.riverWavePct =
+      Math.sin(timers.worldTime * 0.42) * waveAmp +
+      Math.cos(timers.worldTime * 0.21 + 1.1) * (waveAmp * 0.45);
+
+    const effective = clamp(intakeSystem.gateOpenPct + intakeSystem.riverWavePct, 20, 180);
+    intakeSystem.effectiveRatePct = effective;
+    intakeSystem.currentFlowLps = currentLevel.intakeFlowRate * 10 * (effective / 100);
+
+    // Smooth shutter visual animation
+    const targetVisual = (intakeSystem.gateOpenPct - intakeSystem.minGatePct) /
+      (intakeSystem.maxGatePct - intakeSystem.minGatePct);
+    intakeSystem.gateVisualOpen += (targetVisual - intakeSystem.gateVisualOpen) * Math.min(1, dt * 8);
+
+    // Determine processing performance impact from intake rate
+    if (effective < intakeSystem.optimalMinPct) {
+      const deficit = (intakeSystem.optimalMinPct - effective) / intakeSystem.optimalMinPct;
+      intakeSystem.status = "LOW";
+      intakeSystem.efficiencyImpact = -(0.6 + deficit * 2.2);
+      intakeSystem.purityPenalty = deficit * 4.5;
+      intakeSystem.warningText = "INTAKE LOW — STARVING PLANT";
+      if (gameState === GAME_STATES.PLAYING) {
+        intakeSystem.stressSeconds += dt;
+      }
+    } else if (effective >= intakeSystem.surgeThresholdPct) {
+      const excess = (effective - intakeSystem.surgeThresholdPct) / 40;
+      intakeSystem.status = "SURGE";
+      intakeSystem.efficiencyImpact = -(1.8 + excess * 3.4);
+      intakeSystem.purityPenalty = 3.2 + excess * 6.5;
+      intakeSystem.warningText = "SURGE — EXCESSIVE INTAKE!";
+      if (gameState === GAME_STATES.PLAYING) {
+        intakeSystem.stressSeconds += dt;
+      }
+    } else if (effective > intakeSystem.optimalMaxPct) {
+      const excess = (effective - intakeSystem.optimalMaxPct) / 25;
+      intakeSystem.status = "HIGH";
+      intakeSystem.efficiencyImpact = -(0.5 + excess * 1.4);
+      intakeSystem.purityPenalty = excess * 2.8;
+      intakeSystem.warningText = "HIGH INTAKE — REDUCED RETENTION";
+      if (gameState === GAME_STATES.PLAYING) {
+        intakeSystem.stressSeconds += dt * 0.5;
+      }
+    } else {
+      intakeSystem.status = "OPTIMAL";
+      intakeSystem.efficiencyImpact = 0.28;
+      intakeSystem.purityPenalty = 0;
+      intakeSystem.warningText = "";
+      if (gameState === GAME_STATES.PLAYING) {
+        intakeSystem.stressSeconds = Math.max(0, intakeSystem.stressSeconds - dt * 1.5);
+      }
+    }
+  }
+
   function updateWaterUnits(dt, isActiveShift) {
-    // Spawn new raw water units from Intake pipe on a steady cadence
-    const spawnFactor = isActiveShift ? Math.max(0.55, getValveFlowMultiplier()) : 0.55;
+    // Spawn new raw water units scaled directly by the Intake System gate opening
+    const intakeFactor = clamp(intakeSystem.effectiveRatePct / 100, 0.3, 1.65);
+    const spawnFactor = isActiveShift
+      ? Math.max(0.35, getValveFlowMultiplier() * intakeFactor)
+      : 0.55;
     const spawnInterval =
       (WATER_UNIT_CONFIG.SPAWN_INTERVAL_BASE / (0.8 + currentLevel.intakeFlowRate / 120)) /
       spawnFactor;
@@ -958,13 +1059,18 @@
         }
       } else {
         // Inside a treatment tank/chamber: process water smoothly
+        // Excessive intake rushes water through with reduced retention time
         const cfg = STAGE_PROCESS_CONFIG[unit.stageIndex];
         const stage = treatmentStages[unit.stageIndex];
-        const rateBoost = isActiveShift ? 1 : 0.6;
-        unit.processProgress += (dt * rateBoost) / unit.processDuration;
+        const retentionSpeed = isActiveShift
+          ? clamp(intakeSystem.effectiveRatePct / 100, 0.55, 1.55)
+          : 0.6;
+        unit.processProgress += (dt * retentionSpeed) / unit.processDuration;
 
-        // Gradually improve unit purity while treated inside this chamber
-        const targetPurity = cfg.targetPurity * ((stage ? stage.efficiency : 98) / 100);
+        // Gradually improve unit purity (penalized during excessive or insufficient intake)
+        const targetPurity =
+          cfg.targetPurity * ((stage ? stage.efficiency : 98) / 100) -
+          intakeSystem.purityPenalty * 0.6;
         unit.purity += (targetPurity - unit.purity) * Math.min(1, dt * 1.8);
         unit.color = cfg.color;
 
@@ -1286,19 +1392,26 @@
     }
     inputGuard.lastSettingActionMs = now;
 
-    if (settingKey === "pumpFlow") {
-      const next = clamp(plantSettings.pumpFlowPct + delta, plantSettings.minPct, plantSettings.maxPct);
-      if (next !== plantSettings.pumpFlowPct) {
-        plantSettings.pumpFlowPct = next;
-        showFeedback("PUMP FLOW " + next + "%", PALETTE.accentCyan);
+      if (settingKey === "intake") {
+        const next = clamp(intakeSystem.gateOpenPct + delta, intakeSystem.minGatePct, intakeSystem.maxGatePct);
+        if (next !== intakeSystem.gateOpenPct) {
+          intakeSystem.gateOpenPct = next;
+          const lps = Math.round(currentLevel.intakeFlowRate * 10 * (next / 100));
+          showFeedback("INTAKE " + next + "% (" + lps + " L/s)", getIntakeStatusColor());
+        }
+      } else if (settingKey === "pumpFlow") {
+        const next = clamp(plantSettings.pumpFlowPct + delta, plantSettings.minPct, plantSettings.maxPct);
+        if (next !== plantSettings.pumpFlowPct) {
+          plantSettings.pumpFlowPct = next;
+          showFeedback("PUMP FLOW " + next + "%", PALETTE.accentCyan);
+        }
+      } else if (settingKey === "chemDose") {
+        const next = clamp(plantSettings.chemDosePct + delta, plantSettings.minPct, plantSettings.maxPct);
+        if (next !== plantSettings.chemDosePct) {
+          plantSettings.chemDosePct = next;
+          showFeedback("CHEM DOSE " + next + "%", PALETTE.chemAmber);
+        }
       }
-    } else if (settingKey === "chemDose") {
-      const next = clamp(plantSettings.chemDosePct + delta, plantSettings.minPct, plantSettings.maxPct);
-      if (next !== plantSettings.chemDosePct) {
-        plantSettings.chemDosePct = next;
-        showFeedback("CHEM DOSE " + next + "%", PALETTE.chemAmber);
-      }
-    }
   }
 
   function completeCurrentLevel(isPreview) {
@@ -1335,12 +1448,14 @@
     }
 
     const valveFactor = getValveFlowMultiplier();
-    const targetRamp = gameState === GAME_STATES.PLAYING ? valveFactor : 0.48;
+    const intakeFactor = clamp(intakeSystem.effectiveRatePct / 100, 0.35, 1.65);
+    const targetRamp = gameState === GAME_STATES.PLAYING ? valveFactor * Math.min(1.45, intakeFactor) : 0.48;
     flowRamp += (targetRamp - flowRamp) * Math.min(1, dt * 3.0);
 
     const animDt = dt * flowRamp;
     timers.worldTime += animDt;
 
+    updateIntakeSystem(dt);
     updateParticles(dt, animDt);
     updateValves(dt);
     updateWaterUnits(dt, gameState === GAME_STATES.PLAYING);
@@ -1392,12 +1507,13 @@
     const throttledCount = valves.filter((v) => !v.isOpen).length;
     const boostedCount = treatmentStages.filter((s) => s.boostTimer > 0).length;
     const flowSetting = plantSettings.pumpFlowPct / 100;
+    const intakeLoad = Math.max(0, (intakeSystem.effectiveRatePct - 100) / 100) * 32;
     const flowLoad = getValveFlowMultiplier() * flowSetting * 18;
     const headResistanceLoad = throttledCount * 11;
     const boostLoad = boostedCount * 14;
     const pulse = Math.sin(timers.worldTime * 1.6) * 4.5;
 
-    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + boostLoad + pulse;
+    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + boostLoad + intakeLoad + pulse;
     energy.currentKW = clamp(targetKW, 20, energy.maxKW);
     energy.loadRatio = energy.currentKW / energy.maxKW;
     energy.efficiency = clamp(98 - throttledCount * 6.5 - (energy.loadRatio > 0.8 ? 4 : 0), 62, 99);
@@ -1461,37 +1577,39 @@
     for (let i = 0; i < treatmentStages.length; i++) {
       const stage = treatmentStages[i];
       const drift = Math.sin(timers.worldTime * 0.55 + i * 1.3) * 0.25;
+      const intakeDelta = intakeSystem.efficiencyImpact * (i === 0 ? 1.2 : 0.85);
       stage.efficiency = clamp(
-        stage.efficiency - currentLevel.stageEfficiencyDecay * 0.14 * dt + drift * dt * 0.5,
-        72,
+        stage.efficiency - currentLevel.stageEfficiencyDecay * 0.14 * dt + intakeDelta * dt + drift * dt * 0.4,
+        68,
         99.9
       );
 
       const stageTarget = clamp(waterLevel + (2 - i) * 2.2 + wave * 1.8, 12, 96);
       stage.waterLevel += (stageTarget - stage.waterLevel) * Math.min(1, dt * 2.2);
-      stage.load = clamp(0.4 + currentLevel.intakeFlowRate / 120, 0.25, 0.95);
+      stage.load = clamp(0.35 + (intakeSystem.effectiveRatePct / 100) * 0.45, 0.2, 1.0);
 
       if (stage.efficiency >= 92) {
         stage.status = STAGE_TEMPLATES[i].status;
       } else if (stage.efficiency >= 82) {
         stage.status = "MONITOR";
       } else {
-        stage.status = "SERVICE SOON";
+        stage.status = "OVERLOAD/LOW";
       }
       efficiencySum += stage.efficiency;
     }
 
     const avgEff = efficiencySum / treatmentStages.length;
     const chemFactor = chemicalUsage.reserve > 10 ? 1.0 : 0.94;
-    score.currentPurity = clamp(avgEff * 1.01 * chemFactor, 88, 99.9);
+    score.currentPurity = clamp(avgEff * 1.01 * chemFactor - intakeSystem.purityPenalty, 80, 99.9);
     score.avgPuritySum += score.currentPurity;
     score.avgPuritySamples += 1;
   }
 
   function updateChemicalUsage(dt) {
     const valveFactor = getValveFlowMultiplier();
+    const intakeMult = clamp(intakeSystem.effectiveRatePct / 100, 0.45, 1.6);
     const doseMult = plantSettings.chemDosePct / 100;
-    const consumed = chemicalUsage.doseRate * doseMult * (0.4 + 0.6 * valveFactor) * dt;
+    const consumed = chemicalUsage.doseRate * doseMult * intakeMult * (0.4 + 0.6 * valveFactor) * dt;
     chemicalUsage.usedThisLevel += consumed;
     chemicalUsage.reserve = Math.max(0, chemicalUsage.reserve - consumed);
 
@@ -1502,17 +1620,21 @@
   function updateWaterLevelAndScore(dt) {
     const valveFactor = getValveFlowMultiplier();
     const flowMult = plantSettings.pumpFlowPct / 100;
-    const balanceWave =
-      Math.sin(timers.shiftElapsed * 0.45) * 1.2 +
-      (1 - valveFactor) * 1.8 +
-      (flowMult - 1) * 1.5;
+    const intakeRatio = intakeSystem.effectiveRatePct / 100;
+
+    // Excessive intake pushes water level up toward overflow; insufficient intake starves the plant
+    const inflowDelta = (intakeRatio - 1.0) * 7.5;
+    const outflowDelta = (valveFactor * flowMult - 1.0) * -2.8;
+    const balanceWave = Math.sin(timers.shiftElapsed * 0.45) * 0.8 + inflowDelta + outflowDelta;
     waterLevel = clamp(waterLevel + balanceWave * dt, 0, 100);
 
     const doseBoost = clamp(0.96 + ((plantSettings.chemDosePct - 100) / 100) * 0.08, 0.92, 1.02);
+    const throughputFactor = Math.min(intakeRatio, 1.25) * valveFactor * flowMult;
     const deliveredThisFrame =
-      currentLevel.intakeFlowRate * flowMult * valveFactor * ((score.currentPurity * doseBoost) / 100) * dt;
+      currentLevel.intakeFlowRate * throughputFactor * ((score.currentPurity * doseBoost) / 100) * dt;
     score.cleanWaterDelivered += deliveredThisFrame;
-    score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier);
+    const stabilityBonus = intakeSystem.status === "OPTIMAL" ? 1.1 : 0.85;
+    score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier * stabilityBonus);
   }
 
   function updateAmbientTelemetry() {
@@ -1520,10 +1642,11 @@
     const valveFactor = getValveFlowMultiplier();
     const flowMult = plantSettings.pumpFlowPct / 100;
     telemetry.flowRate =
-      currentLevel.intakeFlowRate * 10 * flowMult * valveFactor +
-      Math.sin(t * 0.9) * 12 +
-      Math.cos(t * 0.37) * 5;
-    telemetry.pressure = 2.4 + valveFactor * flowMult * 1.1 + Math.sin(t * 1.4 + 0.5) * 0.1;
+      intakeSystem.currentFlowLps * valveFactor * flowMult +
+      Math.sin(t * 0.9) * 10 +
+      Math.cos(t * 0.37) * 4;
+    telemetry.pressure =
+      2.0 + (intakeSystem.effectiveRatePct / 100) * valveFactor * flowMult * 1.4 + Math.sin(t * 1.4 + 0.5) * 0.1;
     telemetry.purity = score.currentPurity;
   }
 
@@ -2002,12 +2125,7 @@
 
       // Endpoint tags (RAW / CITY)
       if (p.tag === "RAW") {
-        ctx.save();
-        ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.fillStyle = "rgba(182, 228, 240, 0.85)";
-        ctx.fillText("RAW →", p.tagX, p.tagY);
-        ctx.restore();
+        drawIntakeSluiceGate(26, 434);
       } else if (p.tag === "CITY") {
         ctx.save();
         ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
@@ -2017,6 +2135,51 @@
         ctx.restore();
       }
     }
+  }
+
+  function drawIntakeSluiceGate(cx, cy) {
+    const statusColor = getIntakeStatusColor();
+    const shutterLift = intakeSystem.gateVisualOpen * 16;
+
+    ctx.save();
+    // Gate vertical guide frame
+    ctx.fillStyle = PALETTE.steelDark;
+    drawRoundedRect(cx - 8, cy - 28, 16, 44, 3);
+    ctx.fill();
+    ctx.strokeStyle = statusColor;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Moving sluice shutter blade inside frame (rises as gate opens)
+    ctx.fillStyle = PALETTE.steelLight;
+    ctx.fillRect(cx - 5, cy - 10 - shutterLift, 10, 18);
+
+    // Status LED on top actuator cap
+    ctx.fillStyle = statusColor;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 32, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Live floating Intake Flow Rate badge
+    const badgeW = 72;
+    const badgeH = 26;
+    const bx = Math.max(4, cx - 22);
+    const by = cy - 66;
+    ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+    ctx.strokeStyle = statusColor;
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(bx, by, badgeW, badgeH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 8px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = statusColor;
+    ctx.fillText("IN • " + intakeSystem.status, bx + badgeW * 0.5, by + 9);
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.fillText(Math.round(intakeSystem.currentFlowLps) + " L/s", bx + badgeW * 0.5, by + 20);
+    ctx.restore();
   }
 
   function drawFlange(cx, cy, height) {
@@ -2311,7 +2474,22 @@
 
   function drawStageIntake(stage, isHighlighted) {
     const inner = drawTankShell(stage, isHighlighted);
-    drawWaterBody(inner.innerX, inner.innerY, inner.innerW, inner.innerH, stage.waterLevel, stage.waterColorTop, stage.waterColorDeep, 3.0, 0.06);
+    const waveAmp = intakeSystem.status === "SURGE" ? 6.0 : intakeSystem.status === "HIGH" ? 4.4 : intakeSystem.status === "LOW" ? 1.4 : 3.0;
+    const topCol = intakeSystem.status === "SURGE" ? "#5f6e52" : stage.waterColorTop;
+    drawWaterBody(inner.innerX, inner.innerY, inner.innerW, inner.innerH, stage.waterLevel, topCol, stage.waterColorDeep, waveAmp, 0.065);
+
+    // Visual warning rim if intake is excessively high or starved
+    if (intakeSystem.status !== "OPTIMAL" && gameState === GAME_STATES.PLAYING) {
+      const warnColor = getIntakeStatusColor();
+      const pulse = 0.45 + Math.sin(timers.worldTime * 6.5) * 0.35;
+      ctx.save();
+      ctx.strokeStyle = warnColor;
+      ctx.globalAlpha = pulse;
+      ctx.lineWidth = 2.6;
+      drawRoundedRect(stage.x - 2, stage.y - 2, stage.w + 4, stage.h + 4, 10);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.save();
     ctx.strokeStyle = "#8aa2b0";
@@ -2716,7 +2894,7 @@
     ctx.fillStyle = PALETTE.textDim;
     ctx.fillText("PURITY: " + score.currentPurity.toFixed(1) + "%", x + 20, y + 67);
 
-    // 2. Water Level
+    // 2. Water Level + Live Intake Rate Status
     drawHudDivider(x + 196, y + 16, h - 32);
     ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textSoft;
@@ -2727,9 +2905,9 @@
     drawProgressBar(x + 214, y + 36, 160, 10, waterLevel / 100, PALETTE.accentCyan);
     ctx.textAlign = "left";
     ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillStyle = getIntakeStatusColor();
     ctx.fillText(
-      "SAFE " + currentLevel.minSafeWaterLevel + "%–" + currentLevel.maxSafeWaterLevel + "%",
+      "IN " + Math.round(intakeSystem.currentFlowLps) + " L/s • " + intakeSystem.status,
       x + 214,
       y + 64
     );
@@ -2872,10 +3050,12 @@
     const y = HUD_LAYOUT.CONSOLE_Y;
     return [
       { id: "action", x: x + 694, y: y + 92, w: 112, h: 30 },
-      { id: "flowMinus", x: x + 952, y: y + 20, w: 28, h: 24 },
-      { id: "flowPlus", x: x + 1044, y: y + 20, w: 28, h: 24 },
-      { id: "chemMinus", x: x + 952, y: y + 56, w: 28, h: 24 },
-      { id: "chemPlus", x: x + 1044, y: y + 56, w: 28, h: 24 },
+      { id: "intakeMinus", x: x + 952, y: y + 14, w: 28, h: 22 },
+      { id: "intakePlus", x: x + 1044, y: y + 14, w: 28, h: 22 },
+      { id: "flowMinus", x: x + 952, y: y + 46, w: 28, h: 22 },
+      { id: "flowPlus", x: x + 1044, y: y + 46, w: 28, h: 22 },
+      { id: "chemMinus", x: x + 952, y: y + 78, w: 28, h: 22 },
+      { id: "chemPlus", x: x + 1044, y: y + 78, w: 28, h: 22 },
     ];
   }
 
@@ -3023,35 +3203,51 @@
       ctx.restore();
     }
 
-    // Right: Adjustable Plant Settings (Pump Flow & Chem Dose) + Shift Timer
+    // Right: Adjustable Plant Settings (Intake Gate, Pump Flow, Chem Dose)
     drawHudDivider(x + 824, y + 18, h - 36);
+    const inColor = getIntakeStatusColor();
+
+    ctx.textAlign = "left";
+    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = inColor;
+    ctx.fillText("INTAKE", x + 844, y + 25);
+    drawConsoleButton(btns[1], "−", intakeSystem.gateOpenPct > intakeSystem.minGatePct, inColor);
+    ctx.textAlign = "center";
+    ctx.font = "700 12px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = inColor;
+    ctx.fillText(intakeSystem.gateOpenPct + "%", x + 1012, y + 26);
+    drawConsoleButton(btns[2], "+", intakeSystem.gateOpenPct < intakeSystem.maxGatePct, inColor);
 
     ctx.textAlign = "left";
     ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("PUMP FLOW", x + 844, y + 32);
-    drawConsoleButton(btns[1], "−", plantSettings.pumpFlowPct > plantSettings.minPct, PALETTE.accentCyan);
+    ctx.fillText("PUMP FLOW", x + 844, y + 57);
+    drawConsoleButton(btns[3], "−", plantSettings.pumpFlowPct > plantSettings.minPct, PALETTE.accentCyan);
     ctx.textAlign = "center";
-    ctx.font = "700 13px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 12px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.accentCyan;
-    ctx.fillText(plantSettings.pumpFlowPct + "%", x + 1012, y + 33);
-    drawConsoleButton(btns[2], "+", plantSettings.pumpFlowPct < plantSettings.maxPct, PALETTE.accentCyan);
+    ctx.fillText(plantSettings.pumpFlowPct + "%", x + 1012, y + 58);
+    drawConsoleButton(btns[4], "+", plantSettings.pumpFlowPct < plantSettings.maxPct, PALETTE.accentCyan);
 
     ctx.textAlign = "left";
     ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("CHEM DOSE", x + 844, y + 68);
-    drawConsoleButton(btns[3], "−", plantSettings.chemDosePct > plantSettings.minPct, PALETTE.chemAmber);
+    ctx.fillText("CHEM DOSE", x + 844, y + 89);
+    drawConsoleButton(btns[5], "−", plantSettings.chemDosePct > plantSettings.minPct, PALETTE.chemAmber);
     ctx.textAlign = "center";
-    ctx.font = "700 13px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 12px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.chemAmber;
-    ctx.fillText(plantSettings.chemDosePct + "%", x + 1012, y + 69);
-    drawConsoleButton(btns[4], "+", plantSettings.chemDosePct < plantSettings.maxPct, PALETTE.chemAmber);
+    ctx.fillText(plantSettings.chemDosePct + "%", x + 1012, y + 90);
+    drawConsoleButton(btns[6], "+", plantSettings.chemDosePct < plantSettings.maxPct, PALETTE.chemAmber);
 
     ctx.textAlign = "left";
-    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("KEYS: ↑↓ FLOW  •  −= CHEM", x + 844, y + 106);
+    ctx.font = "600 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = intakeSystem.warningText ? inColor : PALETTE.textDim;
+    ctx.fillText(
+      intakeSystem.warningText || "KEYS: ,. IN  •  ↑↓ PUMP  •  −= CHEM",
+      x + 844,
+      y + 119
+    );
 
     drawHudDivider(x + 1088, y + 18, h - 36);
     ctx.textAlign = "center";
@@ -3254,6 +3450,10 @@
       if (hit.type === "button") {
         if (hit.id === "action") {
           activateSelectedControl();
+        } else if (hit.id === "intakeMinus") {
+          adjustPlantSetting("intake", -intakeSystem.stepPct);
+        } else if (hit.id === "intakePlus") {
+          adjustPlantSetting("intake", intakeSystem.stepPct);
         } else if (hit.id === "flowMinus") {
           adjustPlantSetting("pumpFlow", -plantSettings.stepPct);
         } else if (hit.id === "flowPlus") {
@@ -3318,6 +3518,12 @@
           } else if (e.code === "KeyE" || e.code === "Enter") {
             e.preventDefault();
             activateSelectedControl();
+          } else if (e.code === "Comma") {
+            e.preventDefault();
+            adjustPlantSetting("intake", -intakeSystem.stepPct);
+          } else if (e.code === "Period") {
+            e.preventDefault();
+            adjustPlantSetting("intake", intakeSystem.stepPct);
           } else if (e.code === "ArrowUp" || e.code === "KeyW") {
             e.preventDefault();
             adjustPlantSetting("pumpFlow", plantSettings.stepPct);
