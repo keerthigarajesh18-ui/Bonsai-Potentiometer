@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>AquaWorks — Water Treatment Facility</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app" class="app-shell" aria-label="AquaWorks Water Treatment Facility Game">
+    <canvas id="gameCanvas" aria-label="Interactive 2D Water Treatment Facility Canvas"></canvas>
+
+    <!-- Title Screen Overlay -->
+    <section id="titleOverlay" class="overlay title-overlay" aria-labelledby="gameTitle">
+      <div class="title-card">
+        <div class="brand-badge">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>PHASE 01 &bull; FACILITY ONLINE</span>
+        </div>
+
+        <h1 id="gameTitle" class="game-title">
+          <span class="title-accent">AQUA</span>WORKS
+        </h1>
+        <p class="game-subtitle">Water Treatment Facility</p>
+        <p class="game-tagline">
+          Single-screen 2D plant simulation &mdash; monitor raw intake through aeration,
+          clarification, filtration, and UV clearwell distribution.
+        </p>
+
+        <div class="title-actions">
+          <button id="startBtn" class="btn-primary" type="button">
+            <span class="btn-icon" aria-hidden="true">&#9654;</span>
+            <span>Start Plant</span>
+          </button>
+        </div>
+
+        <p class="control-hint">
+          Press <kbd>Enter</kbd> or <kbd>Space</kbd> to launch &bull; Click any stage to inspect
+        </p>
+      </div>
+    </section>
+
+    <!-- Minimal Active Controls Overlay (only visible while running / paused) -->
+    <header id="hudControls" class="hud-controls is-hidden" aria-label="Facility Controls">
+      <div class="hud-brand">
+        <span id="hudStatusDot" class="status-dot status-live" aria-hidden="true"></span>
+        <span class="hud-title">AQUAWORKS</span>
+        <span id="hudModePill" class="mode-pill">RUNNING</span>
+      </div>
+
+      <div class="hud-actions">
+        <button id="pauseBtn" class="btn-hud" type="button" aria-pressed="false" title="Pause or resume simulation (P)">
+          Pause
+        </button>
+        <button id="titleBtn" class="btn-hud btn-hud-ghost" type="button" title="Return to title screen (Esc)">
+          Title
+        </button>
+      </div>
+    </header>
+
+    <!-- Pause Banner Overlay -->
+    <div id="pauseOverlay" class="overlay pause-overlay is-hidden" aria-live="polite">
+      <div class="pause-card">
+        <p class="pause-kicker">SIMULATION PAUSED</p>
+        <h2 class="pause-heading">Plant Standby</h2>
+        <div class="pause-actions">
+          <button id="resumeBtn" class="btn-primary" type="button">Resume</button>
+          <button id="pauseTitleBtn" class="btn-secondary" type="button">Title Screen</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="game.js"></script>
+</body>
+</html>
