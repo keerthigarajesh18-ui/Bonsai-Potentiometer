@@ -15,7 +15,7 @@
       <div class="state-card title-card">
         <div class="brand-badge">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>PHASE 04 &bull; WATER UNIT TRACKING</span>
+          <span>PHASE 05 &bull; INTERACTIVE CONTROLS</span>
         </div>
 
         <h1 id="gameTitle" class="game-title">
@@ -50,7 +50,7 @@
         </div>
 
         <p class="control-hint">
-          Press <kbd>Enter</kbd> or <kbd>Space</kbd> to start &bull; Click any stage to inspect
+          <kbd>Enter</kbd> Start &bull; <kbd>&larr;&rarr;</kbd> Select &bull; <kbd>E</kbd> Activate &bull; <kbd>&uarr;&darr;</kbd> Flow &bull; <kbd>&minus;+</kbd> Chem
         </p>
       </div>
     </section>
@@ -226,6 +226,17 @@
         </div>
       </div>
     </section>
+    <!-- Simple On-Screen Control Instructions Bar (visible during playing) -->
+    <footer id="controlStrip" class="control-strip is-hidden" aria-label="Control Instructions">
+      <span><kbd>1</kbd>–<kbd>5</kbd> Stages</span>
+      <span><kbd>Tab</kbd> Valves</span>
+      <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> Select</span>
+      <span><kbd>E</kbd>/<kbd>Enter</kbd> Activate / Toggle</span>
+      <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> Pump Flow</span>
+      <span><kbd>&minus;</kbd>/<kbd>=</kbd> Chem Dose</span>
+      <span><kbd>P</kbd> Pause</span>
+      <span><kbd>R</kbd> Restart</span>
+    </footer>
   </main>
 
   <script src="game.js"></script>

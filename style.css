@@ -552,6 +552,45 @@ kbd {
   color: var(--text-secondary);
 }
 
+/* On-Screen Control Instructions Bar */
+.control-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  max-width: calc(100vw - 24px);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(8, 20, 30, 0.84);
+  border: 1px solid rgba(110, 210, 235, 0.24);
+  backdrop-filter: blur(8px);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 220ms ease, visibility 220ms ease;
+}
+
+.control-strip.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.control-strip kbd {
+  padding: 0 5px;
+  font-size: 0.66rem;
+  line-height: 1.45;
+  color: var(--aqua-bright);
+  border-color: rgba(52, 210, 235, 0.34);
+  background: rgba(18, 46, 66, 0.72);
+}
+
 @media (max-width: 560px) {
   .stats-grid,
   .card-meta-row {
@@ -565,6 +604,14 @@ kbd {
   .btn-hud {
     padding: 6px 10px;
     font-size: 0.74rem;
+  }
+
+  .control-strip {
+    white-space: normal;
+    border-radius: 12px;
+    font-size: 0.64rem;
+    padding: 4px 10px;
+    gap: 3px 10px;
   }
 }
 

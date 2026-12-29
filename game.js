@@ -66,9 +66,32 @@
     TELEMETRY_H: 82,
     PLANT_BAY_TOP: 158,
     PLANT_BAY_BOTTOM: 542,
-    CONSOLE_Y: 556,
-    CONSOLE_H: 140,
+    CONSOLE_Y: 552,
+    CONSOLE_H: 136,
     SIDE_MARGIN: 34,
+  };
+
+  // Spatial left-to-right control order for ArrowLeft/ArrowRight selection
+  const CONTROL_SEQUENCE = [
+    { type: "stage", id: "intake" },
+    { type: "valve", id: "v1" },
+    { type: "stage", id: "aeration" },
+    { type: "valve", id: "v2" },
+    { type: "stage", id: "clarifier" },
+    { type: "valve", id: "v3" },
+    { type: "stage", id: "filter" },
+    { type: "valve", id: "v4" },
+    { type: "stage", id: "output" },
+    { type: "valve", id: "v5" },
+  ];
+
+  // Debounce & cooldown guards preventing accidental repeated inputs
+  const INPUT_COOLDOWNS = {
+    VALVE_TOGGLE_MS: 260,
+    STAGE_ACTIVATE_SEC: 3.0,
+    STAGE_BOOST_SEC: 3.0,
+    SETTING_STEP_MS: 130,
+    STATE_SWITCH_MS: 220,
   };
 
   const PALETTE = {
@@ -433,11 +456,35 @@
 
   // Runtime interaction state
   let flowRamp = 0.48;
-  let hoveredTarget = null; // { type: 'stage' | 'valve', id: string }
+  let hoveredTarget = null; // { type: 'stage' | 'valve' | 'unit' | 'button', id: string }
   let selectedTarget = { type: "stage", id: "intake" };
   let failReason = "";
   let frameId = null;
   let lastTimestamp = 0;
+
+  // Adjustable plant settings (controlled via keyboard or mouse buttons)
+  const plantSettings = {
+    pumpFlowPct: 100,
+    chemDosePct: 100,
+    minPct: 70,
+    maxPct: 130,
+    stepPct: 10,
+  };
+
+  // Input guard state to prevent accidental rapid/repeated actions
+  const inputGuard = {
+    lastValveActionMs: 0,
+    lastSettingActionMs: 0,
+    lastStateSwitchMs: 0,
+    blockedCount: 0,
+  };
+
+  // Transient feedback message shown in the lower control console
+  const feedbackBanner = {
+    text: "",
+    color: PALETTE.accentCyan,
+    timer: 0,
+  };
 
   const particles = {
     bubbles: [],
@@ -464,6 +511,7 @@
   const ui = {
     titleOverlay: document.getElementById("titleOverlay"),
     hudControls: document.getElementById("hudControls"),
+    controlStrip: document.getElementById("controlStrip"),
     pauseOverlay: document.getElementById("pauseOverlay"),
     levelCompleteOverlay: document.getElementById("levelCompleteOverlay"),
     winOverlay: document.getElementById("winOverlay"),
@@ -529,6 +577,9 @@
       efficiency: 98.5 - index * 0.3,
       load: 0.45,
       isActive: true,
+      boostTimer: 0,
+      cooldownTimer: 0,
+      pulseTimer: 0,
     }));
   }
 
@@ -621,6 +672,10 @@
     failReason = "";
     selectedTarget = { type: "stage", id: "intake" };
     hoveredTarget = null;
+    plantSettings.pumpFlowPct = 100;
+    plantSettings.chemDosePct = 100;
+    feedbackBanner.text = "";
+    feedbackBanner.timer = 0;
 
     resetWaterUnits();
     seedInitialWaterUnits();
@@ -698,7 +753,8 @@
 
   function getPipeSpeedForRoute(routeIndex) {
     const pipe = PIPES[routeIndex];
-    const baseSpeed = WATER_UNIT_CONFIG.PIPE_SPEED_PX * (0.78 + currentLevel.intakeFlowRate / 180);
+    const flowSetting = plantSettings.pumpFlowPct / 100;
+    const baseSpeed = WATER_UNIT_CONFIG.PIPE_SPEED_PX * flowSetting * (0.78 + currentLevel.intakeFlowRate / 180);
     if (!pipe || !pipe.valveId) {
       return baseSpeed;
     }
@@ -994,6 +1050,7 @@
     ui.winOverlay.classList.add("is-hidden");
     ui.loseOverlay.classList.add("is-hidden");
     ui.hudControls.classList.add("is-hidden");
+    ui.controlStrip.classList.add("is-hidden");
   }
 
   function syncHudLabels() {
@@ -1047,6 +1104,7 @@
   function setGameState(nextState) {
     gameState = nextState;
     timers.stateTimer = 0;
+    inputGuard.lastStateSwitchMs = performance.now();
 
     hideAllOverlays();
     canvas.classList.remove("is-interactive");
@@ -1060,6 +1118,7 @@
 
       case GAME_STATES.PLAYING:
         ui.hudControls.classList.remove("is-hidden");
+        ui.controlStrip.classList.remove("is-hidden");
         ui.hudStatusDot.classList.remove("status-paused", "status-alert");
         ui.hudModePill.classList.remove("is-paused");
         ui.hudModePill.textContent = "PLAYING";
@@ -1122,15 +1181,124 @@
     }
   }
 
+  function showFeedback(text, color) {
+    feedbackBanner.text = text;
+    feedbackBanner.color = color || PALETTE.accentCyan;
+    feedbackBanner.timer = 1.8;
+  }
+
   function toggleValve(valveId) {
+    const now = performance.now();
+    if (now - inputGuard.lastValveActionMs < INPUT_COOLDOWNS.VALVE_TOGGLE_MS) {
+      inputGuard.blockedCount += 1;
+      return false;
+    }
     const valve = valves.find((v) => v.id === valveId);
     if (!valve) {
-      return;
+      return false;
     }
+    inputGuard.lastValveActionMs = now;
     valve.isOpen = !valve.isOpen;
     valve.openRatio = valve.isOpen ? 1.0 : 0.55;
     valve.status = valve.isOpen ? "OPEN" : "THROTTLED";
+    selectedUnitId = null;
     selectedTarget = { type: "valve", id: valve.id };
+    showFeedback(valve.code + " " + valve.status, valve.isOpen ? PALETTE.okGreen : PALETTE.warnAmber);
+    return true;
+  }
+
+  function activateStage(stageId) {
+    const stage = treatmentStages.find((s) => s.id === stageId);
+    if (!stage) {
+      return false;
+    }
+    selectedUnitId = null;
+    selectedTarget = { type: "stage", id: stage.id };
+
+    if (stage.cooldownTimer > 0) {
+      inputGuard.blockedCount += 1;
+      showFeedback(stage.shortLabel + " COOLING (" + stage.cooldownTimer.toFixed(1) + "s)", PALETTE.warnAmber);
+      return false;
+    }
+
+    stage.efficiency = clamp(stage.efficiency + 14, 72, 99.9);
+    stage.boostTimer = INPUT_COOLDOWNS.STAGE_BOOST_SEC;
+    stage.cooldownTimer = INPUT_COOLDOWNS.STAGE_ACTIVATE_SEC;
+    stage.pulseTimer = 0.75;
+    score.levelScore += Math.round(35 * currentLevel.scoreMultiplier);
+    showFeedback(stage.shortLabel + " ACTIVATED +BOOST", PALETTE.okGreen);
+    return true;
+  }
+
+  function activateSelectedControl() {
+    if (!selectedTarget) {
+      return;
+    }
+    if (selectedTarget.type === "valve") {
+      toggleValve(selectedTarget.id);
+    } else if (selectedTarget.type === "stage") {
+      activateStage(selectedTarget.id);
+    } else if (selectedTarget.type === "unit") {
+      const unit = waterUnits.find((u) => u.id === selectedTarget.id);
+      if (unit && unit.stageIndex >= 0) {
+        activateStage(treatmentStages[unit.stageIndex].id);
+      }
+    }
+  }
+
+  function cycleControlSelection(step) {
+    const len = CONTROL_SEQUENCE.length;
+    let idx = CONTROL_SEQUENCE.findIndex(
+      (c) => selectedTarget && c.type === selectedTarget.type && c.id === selectedTarget.id
+    );
+    if (idx === -1) {
+      idx = step >= 0 ? -1 : 0;
+    }
+    const next = CONTROL_SEQUENCE[(idx + step + len) % len];
+    selectedUnitId = null;
+    selectedTarget = { type: next.type, id: next.id };
+  }
+
+  function cycleValveSelection() {
+    const currentIdx =
+      selectedTarget && selectedTarget.type === "valve"
+        ? valves.findIndex((v) => v.id === selectedTarget.id)
+        : -1;
+    const next = valves[(currentIdx + 1) % valves.length];
+    selectedUnitId = null;
+    selectedTarget = { type: "valve", id: next.id };
+  }
+
+  function selectStageByNumber(num) {
+    const stage = treatmentStages[num - 1];
+    if (!stage) {
+      return;
+    }
+    selectedUnitId = null;
+    selectedTarget = { type: "stage", id: stage.id };
+  }
+
+  function adjustPlantSetting(settingKey, delta) {
+    const now = performance.now();
+    if (now - inputGuard.lastSettingActionMs < INPUT_COOLDOWNS.SETTING_STEP_MS) {
+      inputGuard.blockedCount += 1;
+      return;
+    }
+    inputGuard.lastSettingActionMs = now;
+
+    if (settingKey === "pumpFlow") {
+      const next = clamp(plantSettings.pumpFlowPct + delta, plantSettings.minPct, plantSettings.maxPct);
+      if (next !== plantSettings.pumpFlowPct) {
+        plantSettings.pumpFlowPct = next;
+        showFeedback("PUMP FLOW " + next + "%", PALETTE.accentCyan);
+      }
+    } else if (settingKey === "chemDose") {
+      const next = clamp(plantSettings.chemDosePct + delta, plantSettings.minPct, plantSettings.maxPct);
+      if (next !== plantSettings.chemDosePct) {
+        plantSettings.chemDosePct = next;
+        showFeedback("CHEM DOSE " + next + "%", PALETTE.chemAmber);
+      }
+    }
   }
 
   function completeCurrentLevel(isPreview) {
@@ -1193,6 +1361,23 @@
     timers.totalPlayTime += dt;
     timers.levelTimeRemaining = Math.max(0, timers.levelTimeRemaining - dt);
     timers.warningPulse += dt * 4.2;
+
+    if (feedbackBanner.timer > 0) {
+      feedbackBanner.timer = Math.max(0, feedbackBanner.timer - dt);
+    }
+
+    for (let i = 0; i < treatmentStages.length; i++) {
+      const s = treatmentStages[i];
+      if (s.boostTimer > 0) {
+        s.boostTimer = Math.max(0, s.boostTimer - dt);
+      }
+      if (s.cooldownTimer > 0) {
+        s.cooldownTimer = Math.max(0, s.cooldownTimer - dt);
+      }
+      if (s.pulseTimer > 0) {
+        s.pulseTimer = Math.max(0, s.pulseTimer - dt);
+      }
+    }
   }
 
   function updateValves(dt) {
@@ -1205,11 +1390,14 @@
 
   function updateEnergy(dt) {
     const throttledCount = valves.filter((v) => !v.isOpen).length;
-    const flowLoad = getValveFlowMultiplier() * 18;
+    const boostedCount = treatmentStages.filter((s) => s.boostTimer > 0).length;
+    const flowSetting = plantSettings.pumpFlowPct / 100;
+    const flowLoad = getValveFlowMultiplier() * flowSetting * 18;
     const headResistanceLoad = throttledCount * 11;
+    const boostLoad = boostedCount * 14;
     const pulse = Math.sin(timers.worldTime * 1.6) * 4.5;
 
-    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + pulse;
+    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + boostLoad + pulse;
     energy.currentKW = clamp(targetKW, 20, energy.maxKW);
     energy.loadRatio = energy.currentKW / energy.maxKW;
     energy.efficiency = clamp(98 - throttledCount * 6.5 - (energy.loadRatio > 0.8 ? 4 : 0), 62, 99);
@@ -1302,7 +1490,8 @@
 
   function updateChemicalUsage(dt) {
     const valveFactor = getValveFlowMultiplier();
-    const consumed = chemicalUsage.doseRate * (0.4 + 0.6 * valveFactor) * dt;
+    const doseMult = plantSettings.chemDosePct / 100;
+    const consumed = chemicalUsage.doseRate * doseMult * (0.4 + 0.6 * valveFactor) * dt;
     chemicalUsage.usedThisLevel += consumed;
     chemicalUsage.reserve = Math.max(0, chemicalUsage.reserve - consumed);
 
@@ -1312,11 +1501,16 @@
 
   function updateWaterLevelAndScore(dt) {
     const valveFactor = getValveFlowMultiplier();
-    const balanceWave = Math.sin(timers.shiftElapsed * 0.45) * 1.2 + (1 - valveFactor) * 1.8;
+    const flowMult = plantSettings.pumpFlowPct / 100;
+    const balanceWave =
+      Math.sin(timers.shiftElapsed * 0.45) * 1.2 +
+      (1 - valveFactor) * 1.8 +
+      (flowMult - 1) * 1.5;
     waterLevel = clamp(waterLevel + balanceWave * dt, 0, 100);
 
+    const doseBoost = clamp(0.96 + ((plantSettings.chemDosePct - 100) / 100) * 0.08, 0.92, 1.02);
     const deliveredThisFrame =
-      currentLevel.intakeFlowRate * valveFactor * (score.currentPurity / 100) * dt;
+      currentLevel.intakeFlowRate * flowMult * valveFactor * ((score.currentPurity * doseBoost) / 100) * dt;
     score.cleanWaterDelivered += deliveredThisFrame;
     score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier);
   }
@@ -1324,11 +1518,12 @@
   function updateAmbientTelemetry() {
     const t = timers.worldTime;
     const valveFactor = getValveFlowMultiplier();
+    const flowMult = plantSettings.pumpFlowPct / 100;
     telemetry.flowRate =
-      currentLevel.intakeFlowRate * 10 * valveFactor +
+      currentLevel.intakeFlowRate * 10 * flowMult * valveFactor +
       Math.sin(t * 0.9) * 12 +
       Math.cos(t * 0.37) * 5;
-    telemetry.pressure = 2.6 + valveFactor * 0.9 + Math.sin(t * 1.4 + 0.5) * 0.1;
+    telemetry.pressure = 2.4 + valveFactor * flowMult * 1.1 + Math.sin(t * 1.4 + 0.5) * 0.1;
     telemetry.purity = score.currentPurity;
   }
 
@@ -1894,14 +2089,19 @@
     ctx.translate(x, y);
 
     if (isHighlighted) {
+      const pulseAlpha = 0.65 + Math.sin(timers.worldTime * 5.2) * 0.25;
       ctx.save();
       ctx.shadowColor = statusColor;
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = 16;
       ctx.strokeStyle = statusColor;
-      ctx.lineWidth = 2;
+      ctx.globalAlpha = pulseAlpha;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 4]);
+      ctx.lineDashOffset = -timers.worldTime * 18;
       ctx.beginPath();
-      ctx.arc(0, -14, 24, 0, Math.PI * 2);
+      ctx.arc(0, -14, 25, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.setLineDash([]);
       ctx.restore();
     }
 
@@ -1957,12 +2157,24 @@
     const { x, y, w, h } = stage;
 
     if (isHighlighted) {
+      const pulseGlow = 0.65 + Math.sin(timers.worldTime * 5.0) * 0.25;
       ctx.save();
       ctx.shadowColor = PALETTE.accentCyan;
-      ctx.shadowBlur = 22;
-      ctx.strokeStyle = "rgba(52, 210, 235, 0.85)";
-      ctx.lineWidth = 3;
+      ctx.shadowBlur = 24;
+      ctx.strokeStyle = "rgba(52, 210, 235, " + pulseGlow.toFixed(3) + ")";
+      ctx.lineWidth = 3.2;
       drawRoundedRect(x - 6, y - 6, w + 12, h + 12, 12);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Expanding activation boost ripple when stage is triggered
+    if (stage.pulseTimer > 0) {
+      const p = 1 - stage.pulseTimer / 0.75;
+      ctx.save();
+      ctx.strokeStyle = "rgba(56, 211, 159, " + ((1 - p) * 0.85).toFixed(3) + ")";
+      ctx.lineWidth = 4 * (1 - p) + 1;
+      drawRoundedRect(x - p * 18, y - p * 18, w + p * 36, h + p * 36, 14);
       ctx.stroke();
       ctx.restore();
     }
@@ -2655,11 +2867,52 @@
     ctx.restore();
   }
 
+  function getConsoleButtonRects() {
+    const x = HUD_LAYOUT.SIDE_MARGIN;
+    const y = HUD_LAYOUT.CONSOLE_Y;
+    return [
+      { id: "action", x: x + 694, y: y + 92, w: 112, h: 30 },
+      { id: "flowMinus", x: x + 952, y: y + 20, w: 28, h: 24 },
+      { id: "flowPlus", x: x + 1044, y: y + 20, w: 28, h: 24 },
+      { id: "chemMinus", x: x + 952, y: y + 56, w: 28, h: 24 },
+      { id: "chemPlus", x: x + 1044, y: y + 56, w: 28, h: 24 },
+    ];
+  }
+
+  function drawConsoleButton(rect, label, isActive, accentColor) {
+    const isHovered =
+      gameState === GAME_STATES.PLAYING &&
+      hoveredTarget &&
+      hoveredTarget.type === "button" &&
+      hoveredTarget.id === rect.id;
+
+    ctx.save();
+    ctx.fillStyle = isHovered
+      ? "rgba(52, 210, 235, 0.28)"
+      : isActive
+        ? "rgba(22, 60, 82, 0.92)"
+        : "rgba(18, 36, 50, 0.85)";
+    ctx.strokeStyle = isHovered ? "#ffffff" : isActive ? accentColor : "rgba(110, 206, 232, 0.25)";
+    ctx.lineWidth = isHovered ? 1.8 : 1.2;
+    drawRoundedRect(rect.x, rect.y, rect.w, rect.h, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = isActive ? PALETTE.textBright : PALETTE.textDim;
+    ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 0.5);
+    ctx.restore();
+  }
+
   function drawControlDeckPanel() {
     const x = HUD_LAYOUT.SIDE_MARGIN;
     const y = HUD_LAYOUT.CONSOLE_Y;
     const w = WORLD.WIDTH - HUD_LAYOUT.SIDE_MARGIN * 2;
     const h = HUD_LAYOUT.CONSOLE_H;
+    const btns = getConsoleButtonRects();
+    const actionBtn = btns[0];
 
     ctx.fillStyle = "rgba(9, 21, 32, 0.92)";
     ctx.strokeStyle = "rgba(110, 206, 232, 0.26)";
@@ -2668,16 +2921,20 @@
     ctx.fill();
     ctx.stroke();
 
-    // Left: 4 analog telemetry dials including dedicated ENERGY dial
-    drawGauge(x + 56, y + 60, 35, (telemetry.flowRate - 150) / 500, "FLOW L/s", Math.round(telemetry.flowRate) + "", PALETTE.accentCyan);
-    drawGauge(x + 148, y + 60, 35, telemetry.pressure / 5, "PRESSURE", telemetry.pressure.toFixed(1) + "b", PALETTE.okGreen);
-    drawGauge(x + 240, y + 60, 35, energy.loadRatio, "ENERGY kW", Math.round(energy.currentKW) + "", PALETTE.energyYellow);
-    drawGauge(x + 332, y + 60, 35, (telemetry.purity - 90) / 10, "PURITY", telemetry.purity.toFixed(1) + "%", "#7befff");
+    // Left: 4 analog telemetry dials
+    drawGauge(x + 56, y + 58, 34, (telemetry.flowRate - 150) / 500, "FLOW L/s", Math.round(telemetry.flowRate) + "", PALETTE.accentCyan);
+    drawGauge(x + 146, y + 58, 34, telemetry.pressure / 5, "PRESSURE", telemetry.pressure.toFixed(1) + "b", PALETTE.okGreen);
+    drawGauge(x + 236, y + 58, 34, energy.loadRatio, "ENERGY kW", Math.round(energy.currentKW) + "", PALETTE.energyYellow);
+    drawGauge(x + 326, y + 58, 34, (telemetry.purity - 90) / 10, "PURITY", telemetry.purity.toFixed(1) + "%", "#7befff");
 
-    drawHudDivider(x + 394, y + 18, h - 36);
+    drawHudDivider(x + 382, y + 18, h - 36);
 
-    // Middle: Stage, Valve, or Water Unit inspection readout
-    let focus = hoveredTarget || selectedTarget || { type: "stage", id: "intake" };
+    // Middle: Selected Stage / Valve / Unit readout + Action Button
+    let focus = selectedTarget || { type: "stage", id: "intake" };
+    if (hoveredTarget && (hoveredTarget.type === "stage" || hoveredTarget.type === "valve" || hoveredTarget.type === "unit")) {
+      focus = hoveredTarget;
+    }
+
     let focusedUnit = null;
     if (focus.type === "unit") {
       focusedUnit = waterUnits.find((u) => u.id === focus.id) || null;
@@ -2692,35 +2949,24 @@
       const unit = focusedUnit;
       const routeLabel =
         unit.phase === "pipe"
-          ? "PIPE ROUTE " + (unit.routeIndex + 1) + " / " + PIPES.length
-          : "CHAMBER " + (unit.stageIndex + 1) + " (" + STAGE_TEMPLATES[unit.stageIndex].shortLabel + ")";
+          ? "PIPE " + (unit.routeIndex + 1) + "/" + PIPES.length
+          : "CHAMBER " + (unit.stageIndex + 1);
 
       ctx.textAlign = "left";
       ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
       ctx.fillStyle = unit.color;
-      ctx.fillText("WATER UNIT #" + unit.id + "  •  STATE: " + unit.state, x + 422, y + 32);
+      ctx.fillText("UNIT #" + unit.id + "  •  " + unit.state + "  •  " + routeLabel, x + 404, y + 29);
 
-      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = PALETTE.textBright;
-      ctx.fillText("Tracked Unit (" + Math.round(unit.x) + ", " + Math.round(unit.y) + ")", x + 422, y + 62);
+      ctx.fillText("Water Unit (" + Math.round(unit.x) + ", " + Math.round(unit.y) + ")", x + 404, y + 56);
 
-      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "400 12.5px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = "#b4d2e0";
-      ctx.fillText("Currently in " + routeLabel + "  •  Clamped inside playable facility bounds.", x + 422, y + 89);
+      ctx.fillText("Tracked inside visible pipes & chambers.", x + 404, y + 78);
 
-      const bw = drawStatusBadge(x + 422, y + 102, "PURITY " + unit.purity.toFixed(1) + "%", unit.color);
-      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textDim;
-      ctx.fillText("ACTIVE: " + waterUnitStats.activeCount + "  •  COMPLETED: " + waterUnitStats.completedTotal, x + 436 + bw, y + 116);
-
-      drawHudDivider(x + 974, y + 18, h - 36);
-      ctx.textAlign = "center";
-      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textSoft;
-      ctx.fillText("UNIT PURITY", x + 1094, y + 34);
-      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.okGreen;
-      ctx.fillText(unit.purity.toFixed(1) + "%", x + 1094, y + 62);
+      drawStatusBadge(x + 404, y + 96, "PURITY " + unit.purity.toFixed(1) + "%", unit.color);
+      drawConsoleButton(actionBtn, "BOOST STAGE", unit.stageIndex >= 0, PALETTE.okGreen);
     } else if (focus.type === "valve") {
       const valve = valves.find((v) => v.id === focus.id) || valves[0];
       const vColor = valve.isOpen ? PALETTE.okGreen : PALETTE.warnAmber;
@@ -2728,72 +2974,100 @@
       ctx.textAlign = "left";
       ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
       ctx.fillStyle = vColor;
-      ctx.fillText("PIPE VALVE " + valve.code + "  •  " + valve.status, x + 422, y + 32);
+      ctx.fillText("SELECTED VALVE " + valve.code + "  •  " + valve.status, x + 404, y + 29);
 
-      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = PALETTE.textBright;
-      ctx.fillText(valve.name, x + 422, y + 62);
+      ctx.fillText(valve.name, x + 404, y + 56);
 
-      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "400 12.5px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = "#b4d2e0";
-      ctx.fillText(valve.summary, x + 422, y + 89);
+      ctx.fillText("Flow " + Math.round(valve.openRatio * 100) + "%  •  Press E/Enter or click Toggle.", x + 404, y + 78);
 
-      const bw = drawStatusBadge(x + 422, y + 102, "FLOW " + Math.round(valve.openRatio * 100) + "%", vColor);
-      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textDim;
-      ctx.fillText("CLICK VALVE TO TOGGLE OPEN / THROTTLED", x + 436 + bw, y + 116);
-
-      drawHudDivider(x + 974, y + 18, h - 36);
-      ctx.textAlign = "center";
-      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textSoft;
-      ctx.fillText("VALVE STATE", x + 1094, y + 34);
-      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = vColor;
-      ctx.fillText(valve.status, x + 1094, y + 62);
+      drawStatusBadge(x + 404, y + 96, valve.status, vColor);
+      drawConsoleButton(actionBtn, valve.isOpen ? "THROTTLE" : "OPEN VALVE", true, vColor);
     } else {
       const stage = treatmentStages.find((s) => s.id === focus.id) || treatmentStages[0];
+      const ready = stage.cooldownTimer <= 0;
+      const btnText = ready ? "BOOST [E]" : "WAIT " + stage.cooldownTimer.toFixed(1) + "s";
 
       ctx.textAlign = "left";
       ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.accentCyan;
+      ctx.fillStyle = stage.boostTimer > 0 ? PALETTE.okGreen : PALETTE.accentCyan;
       ctx.fillText(
-        stage.role + " " + stage.code + "  •  " + stage.status + "  •  EFF " + stage.efficiency.toFixed(1) + "%",
-        x + 422,
-        y + 32
+        "SELECTED " + stage.code + " • " + stage.status + " • EFF " + stage.efficiency.toFixed(1) + "%",
+        x + 404,
+        y + 29
       );
 
-      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = PALETTE.textBright;
-      ctx.fillText(stage.name, x + 422, y + 62);
+      ctx.fillText(stage.name, x + 404, y + 56);
 
-      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = "400 12.5px 'Segoe UI', system-ui, sans-serif";
       ctx.fillStyle = "#b4d2e0";
-      ctx.fillText(stage.summary, x + 422, y + 89);
+      ctx.fillText("Level " + Math.round(stage.waterLevel) + "%  •  Press E/Enter or click Boost.", x + 404, y + 78);
 
-      const bw = drawStatusBadge(x + 422, y + 102, "LEVEL " + Math.round(stage.waterLevel) + "%", PALETTE.accentCyan);
-      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textDim;
-      ctx.fillText("CLICK TANKS TO INSPECT  •  CLICK VALVES V1–V5 TO TOGGLE", x + 436 + bw, y + 116);
-
-      drawHudDivider(x + 974, y + 18, h - 36);
-      ctx.textAlign = "center";
-      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.textSoft;
-      ctx.fillText(stage.metricLabel, x + 1094, y + 34);
-      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
-      ctx.fillStyle = PALETTE.okGreen;
-      ctx.fillText(stage.baseMetric, x + 1094, y + 62);
+      drawStatusBadge(x + 404, y + 96, stage.boostTimer > 0 ? "BOOSTING" : stage.metricLabel + " " + stage.baseMetric, stage.boostTimer > 0 ? PALETTE.okGreen : PALETTE.accentCyan);
+      drawConsoleButton(actionBtn, btnText, ready, PALETTE.okGreen);
     }
 
-    // Common Shift Elapsed readout on bottom right
+    // Transient action / debounce feedback pill inside middle column
+    if (feedbackBanner.timer > 0 && feedbackBanner.text) {
+      ctx.save();
+      ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+      ctx.textAlign = "right";
+      ctx.fillStyle = feedbackBanner.color;
+      ctx.globalAlpha = Math.min(1, feedbackBanner.timer);
+      ctx.fillText(feedbackBanner.text, x + 806, y + 29);
+      ctx.restore();
+    }
+
+    // Right: Adjustable Plant Settings (Pump Flow & Chem Dose) + Shift Timer
+    drawHudDivider(x + 824, y + 18, h - 36);
+
+    ctx.textAlign = "left";
+    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("PUMP FLOW", x + 844, y + 32);
+    drawConsoleButton(btns[1], "−", plantSettings.pumpFlowPct > plantSettings.minPct, PALETTE.accentCyan);
     ctx.textAlign = "center";
-    ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 13px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.accentCyan;
+    ctx.fillText(plantSettings.pumpFlowPct + "%", x + 1012, y + 33);
+    drawConsoleButton(btns[2], "+", plantSettings.pumpFlowPct < plantSettings.maxPct, PALETTE.accentCyan);
+
+    ctx.textAlign = "left";
+    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("CHEM DOSE", x + 844, y + 68);
+    drawConsoleButton(btns[3], "−", plantSettings.chemDosePct > plantSettings.minPct, PALETTE.chemAmber);
+    ctx.textAlign = "center";
+    ctx.font = "700 13px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.chemAmber;
+    ctx.fillText(plantSettings.chemDosePct + "%", x + 1012, y + 69);
+    drawConsoleButton(btns[4], "+", plantSettings.chemDosePct < plantSettings.maxPct, PALETTE.chemAmber);
+
+    ctx.textAlign = "left";
+    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("SHIFT ELAPSED", x + 1094, y + 94);
-    ctx.font = "700 17px 'Cascadia Code', Consolas, monospace";
+    ctx.fillText("KEYS: ↑↓ FLOW  •  −= CHEM", x + 844, y + 106);
+
+    drawHudDivider(x + 1088, y + 18, h - 36);
+    ctx.textAlign = "center";
+    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("VALVES OPEN", x + 1149, y + 34);
+    ctx.font = "700 19px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.okGreen;
+    ctx.fillText(valves.filter((v) => v.isOpen).length + "/" + valves.length, x + 1149, y + 59);
+
+    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillText("ELAPSED", x + 1149, y + 90);
+    ctx.font = "700 16px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText(formatTimer(timers.shiftElapsed), x + 1094, y + 118);
+    ctx.fillText(formatTimer(timers.shiftElapsed), x + 1149, y + 113);
   }
 
   function render() {
@@ -2857,7 +3131,16 @@
   }
 
   function hitTestInteractive(wx, wy) {
-    // Check tracked water units first for crisp direct inspection
+    // Check clickable console buttons first (plant settings + activate/toggle)
+    const btns = getConsoleButtonRects();
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) {
+        return { type: "button", id: b.id };
+      }
+    }
+
+    // Check tracked water units next for crisp direct inspection
     for (let i = waterUnits.length - 1; i >= 0; i--) {
       const u = waterUnits[i];
       const dx = wx - u.x;
@@ -2968,7 +3251,19 @@
       if (!hit) {
         return;
       }
-      if (hit.type === "valve") {
+      if (hit.type === "button") {
+        if (hit.id === "action") {
+          activateSelectedControl();
+        } else if (hit.id === "flowMinus") {
+          adjustPlantSetting("pumpFlow", -plantSettings.stepPct);
+        } else if (hit.id === "flowPlus") {
+          adjustPlantSetting("pumpFlow", plantSettings.stepPct);
+        } else if (hit.id === "chemMinus") {
+          adjustPlantSetting("chemDose", -plantSettings.stepPct);
+        } else if (hit.id === "chemPlus") {
+          adjustPlantSetting("chemDose", plantSettings.stepPct);
+        }
+      } else if (hit.type === "valve") {
         toggleValve(hit.id);
       } else if (hit.type === "unit") {
         selectedUnitId = hit.id;
@@ -2980,6 +3275,21 @@
     });
 
     window.addEventListener("keydown", (e) => {
+      // Ignore held-key OS auto-repeat so actions cannot fire accidentally
+      if (e.repeat) {
+        inputGuard.blockedCount += 1;
+        return;
+      }
+
+      // Brief guard right after changing game states
+      if (performance.now() - inputGuard.lastStateSwitchMs < INPUT_COOLDOWNS.STATE_SWITCH_MS) {
+        if (e.code === "Enter" || e.code === "Space") {
+          e.preventDefault();
+          inputGuard.blockedCount += 1;
+          return;
+        }
+      }
+
       const targetTag = e.target && e.target.tagName;
       if (targetTag === "BUTTON" && (e.code === "Enter" || e.code === "Space")) {
         return;
@@ -2993,7 +3303,34 @@
           }
           break;
         case GAME_STATES.PLAYING:
-          if (e.code === "KeyP" || e.code === "Space") {
+          if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3" || e.code === "Digit4" || e.code === "Digit5") {
+            e.preventDefault();
+            selectStageByNumber(Number(e.code.replace("Digit", "")));
+          } else if (e.code === "Tab") {
+            e.preventDefault();
+            cycleValveSelection();
+          } else if (e.code === "ArrowRight" || e.code === "KeyD") {
+            e.preventDefault();
+            cycleControlSelection(1);
+          } else if (e.code === "ArrowLeft" || e.code === "KeyA") {
+            e.preventDefault();
+            cycleControlSelection(-1);
+          } else if (e.code === "KeyE" || e.code === "Enter") {
+            e.preventDefault();
+            activateSelectedControl();
+          } else if (e.code === "ArrowUp" || e.code === "KeyW") {
+            e.preventDefault();
+            adjustPlantSetting("pumpFlow", plantSettings.stepPct);
+          } else if (e.code === "ArrowDown" || e.code === "KeyS") {
+            e.preventDefault();
+            adjustPlantSetting("pumpFlow", -plantSettings.stepPct);
+          } else if (e.code === "Equal" || e.code === "NumpadAdd" || e.code === "BracketRight") {
+            e.preventDefault();
+            adjustPlantSetting("chemDose", plantSettings.stepPct);
+          } else if (e.code === "Minus" || e.code === "NumpadSubtract" || e.code === "BracketLeft") {
+            e.preventDefault();
+            adjustPlantSetting("chemDose", -plantSettings.stepPct);
+          } else if (e.code === "KeyP" || e.code === "Space") {
             e.preventDefault();
             setGameState(GAME_STATES.PAUSED);
           } else if (e.code === "KeyR") {
