@@ -1,21 +1,18 @@
 /**
- * AquaWorks — Water Treatment Facility (Phase 02)
- * Organized game states, clearly named simulation variables, and reusable
- * update/draw functions built cleanly on top of the Phase 01 canvas engine.
- *
- * Game States:
- *  - GAME_STATES.TITLE
- *  - GAME_STATES.PLAYING
- *  - GAME_STATES.PAUSED
- *  - GAME_STATES.LEVEL_COMPLETE
- *  - GAME_STATES.WIN
- *  - GAME_STATES.LOSE
+ * AquaWorks — Water Treatment Facility (Phase 03)
+ * Single-screen 2D HTML5 Canvas water treatment facility featuring:
+ *  - Clearly reserved Top HUD & Bottom Console zones (unobstructed plant bay)
+ *  - Intake Tank, 3 Treatment Chambers (Aeration, Clarifier, Filter), Output Tank
+ *  - Multi-segment flanged pipes with elbows, flow chevrons & moving pulses
+ *  - Interactive pipe valves (click to toggle OPEN / THROTTLED)
+ *  - Chemical dosing feed line, inline pumps & under-deck power bus conduit
+ *  - Dedicated Energy Display (kW load, segmented bar, kWh usage, analog gauge)
  */
 (function () {
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Game States & Virtual Canvas Configuration
+  // 1. Game States, Layout Zones & Palette
   // ---------------------------------------------------------------------------
   const GAME_STATES = {
     TITLE: "title",
@@ -29,40 +26,52 @@
   const WORLD = {
     WIDTH: 1280,
     HEIGHT: 720,
-    GROUND_Y: 500,
+    GROUND_Y: 502,
     MAX_DT: 0.05,
     MAX_DPR: 2.5,
   };
 
+  // Explicit reserved zones so the HUD and the treatment plant never overlap
+  const HUD_LAYOUT = {
+    TOP_CONTROLS_BOTTOM: 54,
+    TELEMETRY_Y: 60,
+    TELEMETRY_H: 82,
+    PLANT_BAY_TOP: 158,
+    PLANT_BAY_BOTTOM: 542,
+    CONSOLE_Y: 556,
+    CONSOLE_H: 140,
+    SIDE_MARGIN: 34,
+  };
+
   const PALETTE = {
-    skyTop: "#122b40",
-    skyMid: "#1e445e",
-    skyHorizon: "#386f87",
-    distantPlant: "#18374d",
-    cloudTint: "rgba(182, 224, 240, 0.12)",
+    skyTop: "#11283c",
+    skyMid: "#1c4059",
+    skyHorizon: "#33677f",
+    distantPlant: "#163348",
+    cloudTint: "rgba(182, 224, 240, 0.11)",
 
     deckTop: "#2b3e4c",
-    deckFront: "#1c2a35",
+    deckFront: "#1a2833",
     safetyYellow: "#f0b938",
     safetyDark: "#212a30",
-    steelLight: "#98b1c0",
+    steelLight: "#9ab3c2",
     steelMid: "#627b8c",
-    steelDark: "#364a58",
-    concreteLight: "#7e929f",
-    concreteMid: "#5b6f7c",
-    concreteDark: "#3b4c57",
-    pipeFlange: "#2c3d48",
+    steelDark: "#324452",
+    concreteLight: "#8297a4",
+    concreteMid: "#5b707e",
+    concreteDark: "#3a4b57",
+    pipeFlange: "#273742",
 
     waterRawTop: "#4f7a68",
-    waterRawDeep: "#26473d",
+    waterRawDeep: "#25463b",
     waterAeratedTop: "#2ab7ca",
-    waterAeratedDeep: "#146e82",
+    waterAeratedDeep: "#146d81",
     waterClarifiedTop: "#33c7e0",
     waterClarifiedDeep: "#13799b",
     waterFilteredTop: "#4be0f5",
     waterFilteredDeep: "#1590b8",
-    waterPureTop: "#73f0ff",
-    waterPureDeep: "#19a4cc",
+    waterPureTop: "#7af2ff",
+    waterPureDeep: "#18a2ca",
 
     textBright: "#edf8fc",
     textSoft: "#a6c5d4",
@@ -71,7 +80,9 @@
     warnAmber: "#f5b942",
     alertRed: "#f26464",
     accentCyan: "#34d2eb",
+    energyYellow: "#ffd65c",
     goldWin: "#ffd166",
+    chemAmber: "#f2b84b",
   };
 
   // ---------------------------------------------------------------------------
@@ -91,13 +102,15 @@
       intakeFlowRate: 42,
       chemicalBudget: 100,
       chemicalBurnRate: 1.55,
+      maxEnergyKW: 160,
+      baseEnergyKW: 74,
       stageEfficiencyDecay: 0.25,
       scoreMultiplier: 1.0,
     },
     {
       levelNumber: 2,
       name: "Peak Demand",
-      description: "Higher municipal draw and tighter chemical reserves.",
+      description: "Higher municipal draw and tighter chemical & power budgets.",
       durationSeconds: 50,
       targetWaterDelivered: 1800,
       targetPurity: 98.2,
@@ -107,6 +120,8 @@
       intakeFlowRate: 52,
       chemicalBudget: 95,
       chemicalBurnRate: 1.85,
+      maxEnergyKW: 180,
+      baseEnergyKW: 94,
       stageEfficiencyDecay: 0.4,
       scoreMultiplier: 1.25,
     },
@@ -123,23 +138,28 @@
       intakeFlowRate: 60,
       chemicalBudget: 90,
       chemicalBurnRate: 2.05,
+      maxEnergyKW: 200,
+      baseEnergyKW: 112,
       stageEfficiencyDecay: 0.55,
       scoreMultiplier: 1.5,
     },
   ];
 
-  // Static stage blueprints used to build/reset live treatmentStages
+  // ---------------------------------------------------------------------------
+  // 3. Facility Blueprints: Intake Tank, Treatment Chambers, Output Tank
+  // ---------------------------------------------------------------------------
   const STAGE_TEMPLATES = [
     {
       id: "intake",
       code: "01",
-      name: "Intake Well",
-      shortLabel: "INTAKE",
-      summary: "Screens debris from raw river water and pumps it into the plant.",
-      x: 78,
-      y: 332,
-      w: 158,
-      h: 168,
+      role: "INTAKE TANK",
+      name: "Intake Tank",
+      shortLabel: "INTAKE TANK",
+      summary: "Receives raw river water, screens coarse debris, and primes the plant line.",
+      x: 56,
+      y: 328,
+      w: 148,
+      h: 174,
       metricLabel: "TURBIDITY",
       baseMetric: "18.4 NTU",
       status: "RECEIVING",
@@ -149,13 +169,14 @@
     {
       id: "aeration",
       code: "02",
-      name: "Aeration Basin",
+      role: "TREATMENT CHAMBER",
+      name: "Aeration Chamber",
       shortLabel: "AERATION",
-      summary: "Diffuses fine air bubbles to oxygenate water and release dissolved gases.",
-      x: 286,
-      y: 316,
-      w: 176,
-      h: 184,
+      summary: "Injects fine air bubbles and chemical coagulant to oxygenate raw water.",
+      x: 278,
+      y: 314,
+      w: 158,
+      h: 188,
       metricLabel: "DISSOLVED O2",
       baseMetric: "8.2 mg/L",
       status: "OXYGENATING",
@@ -165,13 +186,14 @@
     {
       id: "clarifier",
       code: "03",
-      name: "Clarifier Tank",
+      role: "TREATMENT CHAMBER",
+      name: "Clarifier Chamber",
       shortLabel: "CLARIFIER",
-      summary: "Slowly rotates scraper rakes so heavy flocs settle as clear water overflows.",
-      x: 514,
-      y: 306,
-      w: 204,
-      h: 194,
+      summary: "Slowly sweeps scraper rakes so heavy flocs settle before overflow.",
+      x: 510,
+      y: 304,
+      w: 186,
+      h: 198,
       metricLabel: "SETTLING",
       baseMetric: "94% CLEAR",
       status: "SKIMMING",
@@ -181,13 +203,14 @@
     {
       id: "filter",
       code: "04",
-      name: "Sand & Carbon Filter",
+      role: "TREATMENT CHAMBER",
+      name: "Filter Chamber",
       shortLabel: "FILTRATION",
-      summary: "Percolates water through anthracite, silica sand, and gravel media beds.",
+      summary: "Percolates water through carbon, silica sand, and gravel media beds.",
       x: 770,
-      y: 316,
-      w: 176,
-      h: 184,
+      y: 314,
+      w: 158,
+      h: 188,
       metricLabel: "FLOW HEAD",
       baseMetric: "1.4 bar",
       status: "FILTERING",
@@ -195,58 +218,143 @@
       waterColorDeep: PALETTE.waterFilteredDeep,
     },
     {
-      id: "clearwell",
+      id: "output",
       code: "05",
-      name: "UV Clearwell",
-      shortLabel: "UV CLEARWELL",
-      summary: "Disinfects purified water with UV-C lamps before municipal distribution.",
-      x: 998,
-      y: 326,
-      w: 178,
-      h: 174,
+      role: "OUTPUT TANK",
+      name: "Output Tank",
+      shortLabel: "OUTPUT TANK",
+      summary: "UV-C clearwell reservoir holding purified water for city distribution.",
+      x: 1002,
+      y: 308,
+      w: 176,
+      h: 194,
       metricLabel: "PURITY",
       baseMetric: "99.8%",
-      status: "DISINFECTING",
+      status: "DISTRIBUTING",
       waterColorTop: PALETTE.waterPureTop,
       waterColorDeep: PALETTE.waterPureDeep,
     },
   ];
 
+  // Clear multi-segment pipe paths showing exact step-by-step water movement
   const PIPES = [
-    { x1: 0, y1: 428, x2: 78, y2: 428, color: "#4d7866" },
-    { x1: 236, y1: 404, x2: 286, y2: 404, color: "#3d948d" },
-    { x1: 462, y1: 392, x2: 514, y2: 392, color: "#2ab4cb" },
-    { x1: 718, y1: 382, x2: 770, y2: 382, color: "#39cde6" },
-    { x1: 946, y1: 416, x2: 998, y2: 416, color: "#52e2f7" },
-    { x1: 1176, y1: 420, x2: 1280, y2: 420, color: "#79f2ff" },
+    {
+      id: "p_in",
+      color: "#4f7c6a",
+      points: [
+        { x: 0, y: 446 },
+        { x: 26, y: 446 },
+        { x: 26, y: 424 },
+        { x: 56, y: 424 },
+      ],
+      valveId: null,
+      tag: "RAW",
+      tagX: 28,
+      tagY: 400,
+    },
+    {
+      id: "p_1_2",
+      color: "#3d948d",
+      points: [
+        { x: 204, y: 418 },
+        { x: 224, y: 418 },
+        { x: 224, y: 402 },
+        { x: 278, y: 402 },
+      ],
+      valveId: "v1",
+      pump: { x: 214, y: 418, r: 12 },
+    },
+    {
+      id: "p_2_3",
+      color: "#2ab4cb",
+      points: [
+        { x: 436, y: 396 },
+        { x: 454, y: 396 },
+        { x: 454, y: 382 },
+        { x: 510, y: 382 },
+      ],
+      valveId: "v2",
+      pump: null,
+    },
+    {
+      id: "p_3_4",
+      color: "#39cde6",
+      points: [
+        { x: 696, y: 382 },
+        { x: 718, y: 382 },
+        { x: 718, y: 396 },
+        { x: 770, y: 396 },
+      ],
+      valveId: "v3",
+      pump: null,
+    },
+    {
+      id: "p_4_5",
+      color: "#52e2f7",
+      points: [
+        { x: 928, y: 424 },
+        { x: 946, y: 424 },
+        { x: 946, y: 408 },
+        { x: 1002, y: 408 },
+      ],
+      valveId: "v4",
+      pump: { x: 938, y: 424, r: 12 },
+    },
+    {
+      id: "p_out",
+      color: "#7af2ff",
+      points: [
+        { x: 1178, y: 416 },
+        { x: 1246, y: 416 },
+        { x: 1246, y: 396 },
+        { x: 1280, y: 396 },
+      ],
+      valveId: "v5",
+      tag: "CITY",
+      tagX: 1248,
+      tagY: 372,
+    },
+  ];
+
+  // Static valve blueprints mounted directly on the pipe network
+  const VALVE_TEMPLATES = [
+    { id: "v1", code: "V1", name: "Intake Transfer Valve", x: 252, y: 402, summary: "Controls raw water flow from the Intake Tank to the Aeration Chamber." },
+    { id: "v2", code: "V2", name: "Aeration Outlet Valve", x: 482, y: 382, summary: "Regulates oxygenated flow entering the Clarifier Chamber." },
+    { id: "v3", code: "V3", name: "Clarifier Weir Valve", x: 744, y: 396, summary: "Manages clarified water heading into the Sand & Carbon Filter." },
+    { id: "v4", code: "V4", name: "Filter Discharge Valve", x: 974, y: 408, summary: "Balances filtered water entering the UV Output Tank." },
+    { id: "v5", code: "V5", name: "City Output Valve", x: 1212, y: 416, summary: "Controls purified water exiting the Output Tank to municipal supply." },
   ];
 
   // ---------------------------------------------------------------------------
-  // 3. Clearly Named Game Variables
+  // 4. Clearly Named Game Variables
   // ---------------------------------------------------------------------------
   let gameState = GAME_STATES.TITLE;
   let currentLevelIndex = 0;
   let currentLevel = LEVEL_SETTINGS[0];
 
-  // Overall facility water level (0–100%)
   let waterLevel = 68;
-
-  // Live array of treatment stage objects (populated by createTreatmentStages)
   let treatmentStages = [];
+  let valves = [];
 
-  // Chemical tracking for the current level and full campaign
   const chemicalUsage = {
     budget: 100,
     reserve: 100,
     usedThisLevel: 0,
     totalUsed: 0,
     doseRate: 1.55,
-    coagulantRatio: 0.45,
-    chlorineRatio: 0.55,
     status: "OPTIMAL",
   };
 
-  // Score & delivery tracking
+  // Dedicated Energy Display & power telemetry state
+  const energy = {
+    currentKW: 74,
+    maxKW: 160,
+    totalKWh: 0,
+    loadRatio: 0.46,
+    efficiency: 96,
+    status: "NOMINAL",
+  };
+
   const score = {
     levelScore: 0,
     totalScore: 0,
@@ -258,7 +366,6 @@
     avgPuritySum: 0,
   };
 
-  // All simulation timers in one place
   const timers = {
     worldTime: 0,
     stateTimer: 0,
@@ -269,22 +376,20 @@
     warningPulse: 0,
   };
 
-  // Telemetry values for live analog gauges
   const telemetry = {
     flowRate: 420,
     pressure: 3.4,
     purity: 99.6,
   };
 
-  // UI & runtime control variables
+  // Runtime interaction state
   let flowRamp = 0.48;
-  let hoveredStageId = null;
-  let selectedStageId = null;
+  let hoveredTarget = null; // { type: 'stage' | 'valve', id: string }
+  let selectedTarget = { type: "stage", id: "intake" };
   let failReason = "";
   let frameId = null;
   let lastTimestamp = 0;
 
-  // Reusable visual particles
   const particles = {
     bubbles: [],
     debris: [],
@@ -292,7 +397,6 @@
     clouds: [],
   };
 
-  // Viewport scaling transform
   const view = {
     cssWidth: 0,
     cssHeight: 0,
@@ -303,13 +407,12 @@
   };
 
   // ---------------------------------------------------------------------------
-  // 4. DOM References
+  // 5. DOM References
   // ---------------------------------------------------------------------------
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d", { alpha: false });
 
   const ui = {
-    // Overlays
     titleOverlay: document.getElementById("titleOverlay"),
     hudControls: document.getElementById("hudControls"),
     pauseOverlay: document.getElementById("pauseOverlay"),
@@ -317,16 +420,13 @@
     winOverlay: document.getElementById("winOverlay"),
     loseOverlay: document.getElementById("loseOverlay"),
 
-    // Title stats
     titleLevelCount: document.getElementById("titleLevelCount"),
     titleBestScore: document.getElementById("titleBestScore"),
 
-    // HUD indicators
     hudStatusDot: document.getElementById("hudStatusDot"),
     hudLevelPill: document.getElementById("hudLevelPill"),
     hudModePill: document.getElementById("hudModePill"),
 
-    // Buttons
     startBtn: document.getElementById("startBtn"),
     pauseBtn: document.getElementById("pauseBtn"),
     restartBtn: document.getElementById("restartBtn"),
@@ -345,7 +445,6 @@
     loseRetryBtn: document.getElementById("loseRetryBtn"),
     loseTitleBtn: document.getElementById("loseTitleBtn"),
 
-    // Level complete text fields
     completeKicker: document.getElementById("completeKicker"),
     completeSubtitle: document.getElementById("completeSubtitle"),
     completeLevelScore: document.getElementById("completeLevelScore"),
@@ -355,7 +454,6 @@
     completeDelivered: document.getElementById("completeDelivered"),
     completeTimeLeft: document.getElementById("completeTimeLeft"),
 
-    // Win text fields
     winFinalScore: document.getElementById("winFinalScore"),
     winBestScore: document.getElementById("winBestScore"),
     winPurity: document.getElementById("winPurity"),
@@ -363,7 +461,6 @@
     winWaterDelivered: document.getElementById("winWaterDelivered"),
     winTotalTime: document.getElementById("winTotalTime"),
 
-    // Lose text fields
     loseReason: document.getElementById("loseReason"),
     loseLevel: document.getElementById("loseLevel"),
     loseScore: document.getElementById("loseScore"),
@@ -374,25 +471,11 @@
   };
 
   // ---------------------------------------------------------------------------
-  // 5. Data Builders & State Reset Helpers
+  // 6. Data Builders & Persistence Helpers
   // ---------------------------------------------------------------------------
   function createTreatmentStages(startingLevel) {
     return STAGE_TEMPLATES.map((tpl, index) => ({
-      id: tpl.id,
-      code: tpl.code,
-      name: tpl.name,
-      shortLabel: tpl.shortLabel,
-      summary: tpl.summary,
-      x: tpl.x,
-      y: tpl.y,
-      w: tpl.w,
-      h: tpl.h,
-      metricLabel: tpl.metricLabel,
-      baseMetric: tpl.baseMetric,
-      status: tpl.status,
-      waterColorTop: tpl.waterColorTop,
-      waterColorDeep: tpl.waterColorDeep,
-      // Live dynamic values
+      ...tpl,
       waterLevel: clamp(startingLevel + (2 - index) * 3, 35, 92),
       efficiency: 98.5 - index * 0.3,
       load: 0.45,
@@ -400,15 +483,35 @@
     }));
   }
 
+  function createValves() {
+    return VALVE_TEMPLATES.map((tpl) => ({
+      ...tpl,
+      isOpen: true,
+      openRatio: 1.0, // 1.0 = OPEN, 0.55 = THROTTLED
+      wheelAngle: 0,
+      status: "OPEN",
+    }));
+  }
+
+  function getValveFlowMultiplier() {
+    if (!valves.length) {
+      return 1;
+    }
+    let sum = 0;
+    for (let i = 0; i < valves.length; i++) {
+      sum += valves[i].openRatio;
+    }
+    return sum / valves.length;
+  }
+
   function loadBestScore() {
     try {
-      const saved = window.localStorage.getItem("aquaworks_best_score");
-      const parsed = Number(saved);
+      const parsed = Number(window.localStorage.getItem("aquaworks_best_score"));
       if (Number.isFinite(parsed) && parsed > 0) {
         score.bestScore = Math.floor(parsed);
       }
     } catch (_err) {
-      // Ignore storage access errors under strict privacy modes
+      // Ignore storage access errors
     }
   }
 
@@ -433,17 +536,25 @@
       score.avgPuritySamples = 0;
       score.avgPuritySum = 0;
       chemicalUsage.totalUsed = 0;
+      energy.totalKWh = 0;
       timers.totalPlayTime = 0;
     }
 
     waterLevel = currentLevel.startingWaterLevel;
     treatmentStages = createTreatmentStages(currentLevel.startingWaterLevel);
+    valves = createValves();
 
     chemicalUsage.budget = currentLevel.chemicalBudget;
     chemicalUsage.reserve = currentLevel.chemicalBudget;
     chemicalUsage.usedThisLevel = 0;
     chemicalUsage.doseRate = currentLevel.chemicalBurnRate;
     chemicalUsage.status = "OPTIMAL";
+
+    energy.maxKW = currentLevel.maxEnergyKW;
+    energy.currentKW = currentLevel.baseEnergyKW;
+    energy.loadRatio = energy.currentKW / energy.maxKW;
+    energy.efficiency = 96;
+    energy.status = "NOMINAL";
 
     score.levelScore = 0;
     score.cleanWaterDelivered = 0;
@@ -459,44 +570,43 @@
     telemetry.purity = score.currentPurity;
 
     failReason = "";
-    selectedStageId = "intake";
-    hoveredStageId = null;
-
+    selectedTarget = { type: "stage", id: "intake" };
+    hoveredTarget = null;
     syncHudLabels();
   }
 
   function initParticles() {
     const aer = STAGE_TEMPLATES[1];
     particles.bubbles = [];
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < 40; i++) {
       particles.bubbles.push({
         x: aer.x + 18 + Math.random() * (aer.w - 36),
         y: aer.y + 42 + Math.random() * (aer.h - 62),
-        r: 1.8 + Math.random() * 3.8,
+        r: 1.8 + Math.random() * 3.6,
         speed: 32 + Math.random() * 44,
         wobble: Math.random() * Math.PI * 2,
-        wobbleAmp: 2 + Math.random() * 4,
+        wobbleAmp: 2 + Math.random() * 3.8,
       });
     }
 
     const intake = STAGE_TEMPLATES[0];
     particles.debris = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 18; i++) {
       particles.debris.push({
         x: intake.x + 18 + Math.random() * (intake.w - 36),
         y: intake.y + 52 + Math.random() * (intake.h - 70),
-        r: 1.6 + Math.random() * 2.8,
+        r: 1.6 + Math.random() * 2.6,
         speedX: 8 + Math.random() * 14,
         bobPhase: Math.random() * Math.PI * 2,
       });
     }
 
-    const cw = STAGE_TEMPLATES[4];
+    const out = STAGE_TEMPLATES[4];
     particles.sparkles = [];
     for (let i = 0; i < 18; i++) {
       particles.sparkles.push({
-        x: cw.x + 20 + Math.random() * (cw.w - 40),
-        y: cw.y + 48 + Math.random() * (cw.h - 72),
+        x: out.x + 20 + Math.random() * (out.w - 40),
+        y: out.y + 48 + Math.random() * (out.h - 72),
         phase: Math.random() * Math.PI * 2,
         speed: 1.8 + Math.random() * 2.2,
         size: 2.2 + Math.random() * 2.8,
@@ -504,15 +614,14 @@
     }
 
     particles.clouds = [
-      { x: 110, y: 112, w: 170, h: 32, speed: 6 },
-      { x: 470, y: 84, w: 220, h: 38, speed: 4.5 },
-      { x: 920, y: 122, w: 190, h: 34, speed: 5.5 },
-      { x: 1190, y: 92, w: 150, h: 28, speed: 3.8 },
+      { x: 140, y: 196, w: 165, h: 28, speed: 5.5 },
+      { x: 520, y: 184, w: 210, h: 32, speed: 4.2 },
+      { x: 960, y: 202, w: 175, h: 28, speed: 5.0 },
     ];
   }
 
   // ---------------------------------------------------------------------------
-  // 6. State Machine Transitions & Overlay Sync
+  // 7. State Transitions & UI Sync
   // ---------------------------------------------------------------------------
   function hideAllOverlays() {
     ui.titleOverlay.classList.add("is-hidden");
@@ -559,14 +668,11 @@
 
   function populateLoseScreen() {
     const chemPct =
-      chemicalUsage.budget > 0
-        ? (chemicalUsage.reserve / chemicalUsage.budget) * 100
-        : 0;
+      chemicalUsage.budget > 0 ? (chemicalUsage.reserve / chemicalUsage.budget) * 100 : 0;
 
     ui.loseReason.textContent =
       failReason || "Critical operating threshold breached before shift target was met.";
-    ui.loseLevel.textContent =
-      currentLevel.levelNumber + " / " + LEVEL_SETTINGS.length;
+    ui.loseLevel.textContent = currentLevel.levelNumber + " / " + LEVEL_SETTINGS.length;
     ui.loseScore.textContent = formatNumber(score.totalScore + score.levelScore);
     ui.loseWaterLevel.textContent = Math.round(waterLevel) + "%";
     ui.loseChemLeft.textContent = Math.max(0, Math.round(chemPct)) + "%";
@@ -584,8 +690,7 @@
 
     switch (nextState) {
       case GAME_STATES.TITLE:
-        selectedStageId = null;
-        hoveredStageId = null;
+        hoveredTarget = null;
         ui.titleOverlay.classList.remove("is-hidden");
         break;
 
@@ -653,6 +758,17 @@
     }
   }
 
+  function toggleValve(valveId) {
+    const valve = valves.find((v) => v.id === valveId);
+    if (!valve) {
+      return;
+    }
+    valve.isOpen = !valve.isOpen;
+    valve.openRatio = valve.isOpen ? 1.0 : 0.55;
+    valve.status = valve.isOpen ? "OPEN" : "THROTTLED";
+    selectedTarget = { type: "valve", id: valve.id };
+  }
+
   function completeCurrentLevel(isPreview) {
     const timeBonus = Math.round(timers.levelTimeRemaining * 15 * currentLevel.scoreMultiplier);
     const chemBonus = Math.round(chemicalUsage.reserve * 8 * currentLevel.scoreMultiplier);
@@ -677,7 +793,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 7. Reusable Update Functions
+  // 8. Reusable Update Functions
   // ---------------------------------------------------------------------------
   function update(dt) {
     timers.stateTimer += dt;
@@ -686,13 +802,16 @@
       return;
     }
 
-    const targetRamp = gameState === GAME_STATES.PLAYING ? 1.0 : 0.42;
+    const valveFactor = getValveFlowMultiplier();
+    const targetRamp = gameState === GAME_STATES.PLAYING ? valveFactor : 0.48;
     flowRamp += (targetRamp - flowRamp) * Math.min(1, dt * 3.0);
 
     const animDt = dt * flowRamp;
     timers.worldTime += animDt;
 
     updateParticles(dt, animDt);
+    updateValves(dt);
+    updateEnergy(dt);
     updateAmbientTelemetry();
 
     if (gameState === GAME_STATES.PLAYING) {
@@ -711,8 +830,39 @@
     timers.warningPulse += dt * 4.2;
   }
 
+  function updateValves(dt) {
+    for (let i = 0; i < valves.length; i++) {
+      const v = valves[i];
+      const targetAngle = v.isOpen ? 0 : Math.PI * 0.5;
+      v.wheelAngle += (targetAngle - v.wheelAngle) * Math.min(1, dt * 8);
+    }
+  }
+
+  function updateEnergy(dt) {
+    const throttledCount = valves.filter((v) => !v.isOpen).length;
+    const flowLoad = getValveFlowMultiplier() * 18;
+    const headResistanceLoad = throttledCount * 11;
+    const pulse = Math.sin(timers.worldTime * 1.6) * 4.5;
+
+    const targetKW = currentLevel.baseEnergyKW + flowLoad + headResistanceLoad + pulse;
+    energy.currentKW = clamp(targetKW, 20, energy.maxKW);
+    energy.loadRatio = energy.currentKW / energy.maxKW;
+    energy.efficiency = clamp(98 - throttledCount * 6.5 - (energy.loadRatio > 0.8 ? 4 : 0), 62, 99);
+
+    if (energy.loadRatio < 0.65) {
+      energy.status = "OPTIMAL";
+    } else if (energy.loadRatio < 0.85) {
+      energy.status = "HIGH LOAD";
+    } else {
+      energy.status = "PEAK";
+    }
+
+    if (gameState === GAME_STATES.PLAYING) {
+      energy.totalKWh += (energy.currentKW * dt) / 18; // scaled for visible shift readout
+    }
+  }
+
   function updateParticles(dt, animDt) {
-    // Distant clouds
     for (let i = 0; i < particles.clouds.length; i++) {
       const c = particles.clouds[i];
       c.x += c.speed * animDt;
@@ -721,7 +871,6 @@
       }
     }
 
-    // Aeration bubbles
     const aer = treatmentStages[1] || STAGE_TEMPLATES[1];
     const aerFill = (aer.waterLevel !== undefined ? aer.waterLevel : 70) / 100;
     const aerSurfaceY = aer.y + 14 + (aer.h - 24) * (1 - aerFill);
@@ -736,7 +885,6 @@
       }
     }
 
-    // Intake debris
     const intake = treatmentStages[0] || STAGE_TEMPLATES[0];
     for (let i = 0; i < particles.debris.length; i++) {
       const p = particles.debris[i];
@@ -748,7 +896,6 @@
       }
     }
 
-    // Clearwell sparkles
     for (let i = 0; i < particles.sparkles.length; i++) {
       particles.sparkles[i].phase += particles.sparkles[i].speed * dt;
     }
@@ -760,7 +907,6 @@
 
     for (let i = 0; i < treatmentStages.length; i++) {
       const stage = treatmentStages[i];
-      // Slight gentle efficiency wear across active shift (kept well above failure unless neglected)
       const drift = Math.sin(timers.worldTime * 0.55 + i * 1.3) * 0.25;
       stage.efficiency = clamp(
         stage.efficiency - currentLevel.stageEfficiencyDecay * 0.14 * dt + drift * dt * 0.5,
@@ -768,8 +914,7 @@
         99.9
       );
 
-      // Gentle stage-by-stage water level propagation around global waterLevel
-      const stageTarget = clamp(waterLevel + (2 - i) * 2.2 + wave * 1.8, 12, 97);
+      const stageTarget = clamp(waterLevel + (2 - i) * 2.2 + wave * 1.8, 12, 96);
       stage.waterLevel += (stageTarget - stage.waterLevel) * Math.min(1, dt * 2.2);
       stage.load = clamp(0.4 + currentLevel.intakeFlowRate / 120, 0.25, 0.95);
 
@@ -780,59 +925,53 @@
       } else {
         stage.status = "SERVICE SOON";
       }
-
       efficiencySum += stage.efficiency;
     }
 
     const avgEff = efficiencySum / treatmentStages.length;
     const chemFactor = chemicalUsage.reserve > 10 ? 1.0 : 0.94;
-    score.currentPurity = clamp((avgEff * 1.01) * chemFactor, 88, 99.9);
+    score.currentPurity = clamp(avgEff * 1.01 * chemFactor, 88, 99.9);
     score.avgPuritySum += score.currentPurity;
     score.avgPuritySamples += 1;
   }
 
   function updateChemicalUsage(dt) {
-    const consumed = chemicalUsage.doseRate * dt;
+    const valveFactor = getValveFlowMultiplier();
+    const consumed = chemicalUsage.doseRate * (0.4 + 0.6 * valveFactor) * dt;
     chemicalUsage.usedThisLevel += consumed;
     chemicalUsage.reserve = Math.max(0, chemicalUsage.reserve - consumed);
 
     const pct = (chemicalUsage.reserve / chemicalUsage.budget) * 100;
-    if (pct > 45) {
-      chemicalUsage.status = "OPTIMAL";
-    } else if (pct > 20) {
-      chemicalUsage.status = "LOW";
-    } else {
-      chemicalUsage.status = "CRITICAL";
-    }
+    chemicalUsage.status = pct > 45 ? "OPTIMAL" : pct > 20 ? "LOW" : "CRITICAL";
   }
 
   function updateWaterLevelAndScore(dt) {
-    // Subtle oscillation simulating incoming river surge vs municipal outflow
-    const balanceWave = Math.sin(timers.shiftElapsed * 0.45) * 1.4;
+    const valveFactor = getValveFlowMultiplier();
+    const balanceWave = Math.sin(timers.shiftElapsed * 0.45) * 1.2 + (1 - valveFactor) * 1.8;
     waterLevel = clamp(waterLevel + balanceWave * dt, 0, 100);
 
-    // Accumulate treated water delivery & score
-    const deliveredThisFrame = currentLevel.intakeFlowRate * (score.currentPurity / 100) * dt;
+    const deliveredThisFrame =
+      currentLevel.intakeFlowRate * valveFactor * (score.currentPurity / 100) * dt;
     score.cleanWaterDelivered += deliveredThisFrame;
     score.levelScore += Math.round(deliveredThisFrame * 2.2 * currentLevel.scoreMultiplier);
   }
 
   function updateAmbientTelemetry() {
     const t = timers.worldTime;
+    const valveFactor = getValveFlowMultiplier();
     telemetry.flowRate =
-      currentLevel.intakeFlowRate * 10 + Math.sin(t * 0.9) * 14 + Math.cos(t * 0.37) * 6;
-    telemetry.pressure = 3.4 + Math.sin(t * 1.4 + 0.5) * 0.12;
+      currentLevel.intakeFlowRate * 10 * valveFactor +
+      Math.sin(t * 0.9) * 12 +
+      Math.cos(t * 0.37) * 5;
+    telemetry.pressure = 2.6 + valveFactor * 0.9 + Math.sin(t * 1.4 + 0.5) * 0.1;
     telemetry.purity = score.currentPurity;
   }
 
   function checkLevelConditions() {
-    // Win / Level Complete trigger: delivery target achieved
     if (score.cleanWaterDelivered >= currentLevel.targetWaterDelivered) {
-      completeCurrentLevel();
+      completeCurrentLevel(false);
       return;
     }
-
-    // Lose triggers
     if (waterLevel < currentLevel.minSafeWaterLevel) {
       failCurrentLevel("Main facility water level dropped below the safe intake threshold.");
       return;
@@ -857,7 +996,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. Reusable Geometry & Formatting Helpers
+  // 9. Reusable Formatting & Drawing Primitives
   // ---------------------------------------------------------------------------
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -895,10 +1034,22 @@
     ctx.fillStyle = bgColor || "rgba(255, 255, 255, 0.12)";
     drawRoundedRect(x, y, w, h, h * 0.5);
     ctx.fill();
-
     if (clamped > 0.01) {
       ctx.fillStyle = fillColor;
       drawRoundedRect(x, y, Math.max(h, w * clamped), h, h * 0.5);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSegmentedBar(x, y, w, h, segments, ratio, activeColor) {
+    const gap = 3;
+    const segW = (w - gap * (segments - 1)) / segments;
+    const lit = Math.round(clamp(ratio, 0, 1) * segments);
+    ctx.save();
+    for (let i = 0; i < segments; i++) {
+      ctx.fillStyle = i < lit ? activeColor : "rgba(255, 255, 255, 0.11)";
+      drawRoundedRect(x + i * (segW + gap), y, segW, h, 2);
       ctx.fill();
     }
     ctx.restore();
@@ -908,20 +1059,19 @@
     ctx.save();
     ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
     const textW = ctx.measureText(text).width;
-    const padX = 10;
-    const badgeW = textW + padX * 2 + 12;
-    const badgeH = 24;
+    const badgeW = textW + 30;
+    const badgeH = 22;
 
-    ctx.fillStyle = "rgba(10, 26, 38, 0.86)";
+    ctx.fillStyle = "rgba(10, 26, 38, 0.88)";
     ctx.strokeStyle = "rgba(110, 206, 232, 0.28)";
     ctx.lineWidth = 1;
-    drawRoundedRect(x, y, badgeW, badgeH, 12);
+    drawRoundedRect(x, y, badgeW, badgeH, 11);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = dotColor;
     ctx.beginPath();
-    ctx.arc(x + 11, y + badgeH * 0.5, 3.2, 0, Math.PI * 2);
+    ctx.arc(x + 11, y + badgeH * 0.5, 3, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = PALETTE.textBright;
@@ -932,21 +1082,30 @@
     return badgeW;
   }
 
+  function strokePolyline(points) {
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      ctx.lineTo(points[i].x, points[i].y);
+    }
+    ctx.stroke();
+  }
+
   // ---------------------------------------------------------------------------
-  // 9. Reusable Draw Functions (Scene, Pipes, Tanks, Telemetry HUD)
+  // 10. Scene Draw Functions: Backdrop, Plant Bay, Energy Bus, Tanks, Valves
   // ---------------------------------------------------------------------------
   function drawFullBleedBackdrop() {
     ctx.save();
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
 
     const grad = ctx.createLinearGradient(0, 0, 0, view.cssHeight);
-    grad.addColorStop(0, "#0b1824");
-    grad.addColorStop(0.65, "#11283a");
-    grad.addColorStop(1, "#09131c");
+    grad.addColorStop(0, "#091520");
+    grad.addColorStop(0.65, "#0f2435");
+    grad.addColorStop(1, "#08121b");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, view.cssWidth, view.cssHeight);
 
-    ctx.strokeStyle = "rgba(86, 178, 212, 0.05)";
+    ctx.strokeStyle = "rgba(86, 178, 212, 0.045)";
     ctx.lineWidth = 1;
     const step = 44;
     ctx.beginPath();
@@ -963,201 +1122,346 @@
   }
 
   function drawSkyAndHorizon() {
-    const sky = ctx.createLinearGradient(0, 0, 0, WORLD.GROUND_Y);
+    // Dedicated top reserved HUD backdrop band (distinct quiet zone)
+    ctx.fillStyle = "rgba(8, 18, 28, 0.72)";
+    ctx.fillRect(0, 0, WORLD.WIDTH, HUD_LAYOUT.PLANT_BAY_TOP);
+
+    // Subtle divider marking the reserved HUD boundary
+    ctx.strokeStyle = "rgba(88, 188, 222, 0.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, HUD_LAYOUT.PLANT_BAY_TOP);
+    ctx.lineTo(WORLD.WIDTH, HUD_LAYOUT.PLANT_BAY_TOP);
+    ctx.stroke();
+
+    // Plant Bay sky gradient (strictly below HUD_LAYOUT.PLANT_BAY_TOP)
+    const sky = ctx.createLinearGradient(0, HUD_LAYOUT.PLANT_BAY_TOP, 0, WORLD.GROUND_Y);
     sky.addColorStop(0, PALETTE.skyTop);
-    sky.addColorStop(0.58, PALETTE.skyMid);
+    sky.addColorStop(0.55, PALETTE.skyMid);
     sky.addColorStop(1, PALETTE.skyHorizon);
     ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, WORLD.WIDTH, WORLD.GROUND_Y);
+    ctx.fillRect(0, HUD_LAYOUT.PLANT_BAY_TOP, WORLD.WIDTH, WORLD.GROUND_Y - HUD_LAYOUT.PLANT_BAY_TOP);
 
-    const glow = ctx.createRadialGradient(640, 290, 20, 640, 290, 380);
-    glow.addColorStop(0, "rgba(125, 220, 245, 0.18)");
-    glow.addColorStop(1, "rgba(125, 220, 245, 0)");
+    // Subtle architectural bay glow
+    const glow = ctx.createRadialGradient(640, 310, 20, 640, 310, 420);
+    glow.addColorStop(0, "rgba(120, 222, 248, 0.16)");
+    glow.addColorStop(1, "rgba(120, 222, 248, 0)");
     ctx.fillStyle = glow;
-    ctx.fillRect(200, 0, 880, WORLD.GROUND_Y);
+    ctx.fillRect(160, HUD_LAYOUT.PLANT_BAY_TOP, 960, WORLD.GROUND_Y - HUD_LAYOUT.PLANT_BAY_TOP);
 
+    // Drifting clouds inside the plant bay sky
     ctx.fillStyle = PALETTE.cloudTint;
     for (let i = 0; i < particles.clouds.length; i++) {
       const c = particles.clouds[i];
       ctx.beginPath();
       ctx.ellipse(c.x, c.y, c.w * 0.5, c.h * 0.5, 0, 0, Math.PI * 2);
-      ctx.ellipse(c.x - c.w * 0.25, c.y + 6, c.w * 0.28, c.h * 0.42, 0, 0, Math.PI * 2);
-      ctx.ellipse(c.x + c.w * 0.28, c.y + 5, c.w * 0.26, c.h * 0.38, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x - c.w * 0.25, c.y + 5, c.w * 0.28, c.h * 0.42, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x + c.w * 0.28, c.y + 4, c.w * 0.26, c.h * 0.38, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Distant facility skyline
+    // Distant facility skyline cleanly inside the bay
     ctx.fillStyle = PALETTE.distantPlant;
     ctx.beginPath();
     ctx.moveTo(0, WORLD.GROUND_Y);
-    ctx.lineTo(0, 300);
-    ctx.lineTo(65, 300);
-    ctx.lineTo(65, 250);
-    ctx.lineTo(130, 250);
-    ctx.lineTo(130, 286);
-    ctx.lineTo(240, 286);
-    ctx.lineTo(240, 232);
-    ctx.lineTo(295, 232);
-    ctx.lineTo(318, 260);
-    ctx.lineTo(420, 260);
-    ctx.lineTo(420, 274);
-    ctx.lineTo(540, 274);
-    ctx.lineTo(540, 240);
-    ctx.lineTo(695, 240);
-    ctx.lineTo(695, 270);
-    ctx.lineTo(845, 270);
-    ctx.lineTo(845, 226);
-    ctx.lineTo(940, 226);
-    ctx.lineTo(940, 262);
-    ctx.lineTo(1065, 262);
-    ctx.lineTo(1065, 200);
-    ctx.lineTo(1165, 200);
-    ctx.lineTo(1165, 268);
-    ctx.lineTo(1280, 268);
+    ctx.lineTo(0, 304);
+    ctx.lineTo(70, 304);
+    ctx.lineTo(70, 258);
+    ctx.lineTo(138, 258);
+    ctx.lineTo(138, 290);
+    ctx.lineTo(310, 290);
+    ctx.lineTo(310, 242);
+    ctx.lineTo(368, 242);
+    ctx.lineTo(392, 272);
+    ctx.lineTo(540, 272);
+    ctx.lineTo(540, 244);
+    ctx.lineTo(720, 244);
+    ctx.lineTo(720, 278);
+    ctx.lineTo(875, 278);
+    ctx.lineTo(875, 238);
+    ctx.lineTo(960, 238);
+    ctx.lineTo(960, 274);
+    ctx.lineTo(1160, 274);
+    ctx.lineTo(1160, 296);
+    ctx.lineTo(1280, 296);
     ctx.lineTo(1280, WORLD.GROUND_Y);
     ctx.closePath();
     ctx.fill();
 
-    // Municipal water tower silhouette
+    // Distant municipal water tower (crown safely below HUD line at y=184)
     ctx.save();
     ctx.fillStyle = "#163348";
-    ctx.fillRect(1188, 212, 8, 92);
-    ctx.fillRect(1234, 212, 8, 92);
-    ctx.fillRect(1211, 220, 7, 84);
+    ctx.fillRect(1196, 254, 7, 66);
+    ctx.fillRect(1236, 254, 7, 66);
     ctx.strokeStyle = "#163348";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(1192, 238);
-    ctx.lineTo(1238, 280);
-    ctx.moveTo(1238, 238);
-    ctx.lineTo(1192, 280);
+    ctx.moveTo(1199, 266);
+    ctx.lineTo(1239, 302);
+    ctx.moveTo(1239, 266);
+    ctx.lineTo(1199, 302);
     ctx.stroke();
-    drawRoundedRect(1176, 154, 78, 62, 18);
+    drawRoundedRect(1186, 206, 68, 52, 16);
     ctx.fill();
     ctx.beginPath();
-    ctx.moveTo(1182, 156);
-    ctx.quadraticCurveTo(1215, 134, 1248, 156);
+    ctx.moveTo(1190, 208);
+    ctx.quadraticCurveTo(1220, 188, 1250, 208);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = "rgba(75, 224, 245, 0.28)";
-    ctx.fillRect(1176, 178, 78, 8);
+    ctx.fillStyle = "rgba(92, 230, 250, 0.25)";
+    ctx.fillRect(1186, 226, 68, 7);
     ctx.restore();
 
-    ctx.strokeStyle = "rgba(130, 176, 198, 0.14)";
-    ctx.lineWidth = 4;
+    // Overhead treatment gantry beam
+    ctx.strokeStyle = "rgba(130, 178, 200, 0.14)";
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(70, 265);
-    ctx.lineTo(1210, 265);
+    ctx.moveTo(46, 250);
+    ctx.lineTo(1182, 250);
     ctx.stroke();
+
+    // Chemical dosing hopper & gravity line feeding the Aeration Chamber
+    drawChemicalDosingUnit();
+  }
+
+  function drawChemicalDosingUnit() {
+    const cx = 228;
+    const cy = 198;
+    const cw = 36;
+    const ch = 58;
+
+    ctx.save();
+    // Dosing feed pipe curving neatly into the Aeration Chamber top
+    ctx.strokeStyle = "rgba(242, 184, 75, 0.45)";
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    strokePolyline([
+      { x: cx + cw * 0.5, y: cy + ch },
+      { x: cx + cw * 0.5, y: 266 },
+      { x: 320, y: 266 },
+      { x: 320, y: 314 },
+    ]);
+
+    // Animated dosing pulse dots
+    const chemRatio = chemicalUsage.budget > 0 ? chemicalUsage.reserve / chemicalUsage.budget : 0;
+    const dropT = (timers.worldTime * 0.9) % 1;
+    ctx.fillStyle = chemRatio > 0.2 ? PALETTE.chemAmber : PALETTE.alertRed;
+    ctx.beginPath();
+    ctx.arc(246 + dropT * 74, 266, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cylinder shell
+    ctx.fillStyle = "#3a4c58";
+    drawRoundedRect(cx, cy, cw, ch, 6);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.steelLight;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Live chemical level inside sight glass
+    const innerH = ch - 14;
+    const fillH = innerH * clamp(chemRatio, 0.05, 1);
+    ctx.fillStyle = "#162632";
+    ctx.fillRect(cx + 6, cy + 7, cw - 12, innerH);
+    ctx.fillStyle = chemRatio > 0.45 ? PALETTE.okGreen : chemRatio > 0.2 ? PALETTE.chemAmber : PALETTE.alertRed;
+    ctx.fillRect(cx + 6, cy + 7 + (innerH - fillH), cw - 12, fillH);
+
+    // Compact label
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("CHEM", cx + cw * 0.5, cy - 6);
+    ctx.restore();
   }
 
   function drawFacilityDeck() {
+    // Deck slab
     ctx.fillStyle = PALETTE.deckTop;
-    ctx.fillRect(0, WORLD.GROUND_Y, WORLD.WIDTH, 30);
+    ctx.fillRect(0, WORLD.GROUND_Y, WORLD.WIDTH, 24);
 
-    // Hazard stripe
+    // Hazard stripe edge
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, WORLD.GROUND_Y + 26, WORLD.WIDTH, 10);
+    ctx.rect(0, WORLD.GROUND_Y + 22, WORLD.WIDTH, 8);
     ctx.clip();
     ctx.fillStyle = PALETTE.safetyDark;
-    ctx.fillRect(0, WORLD.GROUND_Y + 26, WORLD.WIDTH, 10);
+    ctx.fillRect(0, WORLD.GROUND_Y + 22, WORLD.WIDTH, 8);
     ctx.fillStyle = PALETTE.safetyYellow;
-    for (let x = -20; x < WORLD.WIDTH + 40; x += 36) {
+    for (let x = -20; x < WORLD.WIDTH + 40; x += 34) {
       ctx.beginPath();
-      ctx.moveTo(x, WORLD.GROUND_Y + 36);
-      ctx.lineTo(x + 12, WORLD.GROUND_Y + 26);
-      ctx.lineTo(x + 28, WORLD.GROUND_Y + 26);
-      ctx.lineTo(x + 16, WORLD.GROUND_Y + 36);
+      ctx.moveTo(x, WORLD.GROUND_Y + 30);
+      ctx.lineTo(x + 11, WORLD.GROUND_Y + 22);
+      ctx.lineTo(x + 26, WORLD.GROUND_Y + 22);
+      ctx.lineTo(x + 15, WORLD.GROUND_Y + 30);
       ctx.closePath();
       ctx.fill();
     }
     ctx.restore();
 
-    const floorGrad = ctx.createLinearGradient(0, WORLD.GROUND_Y + 36, 0, WORLD.HEIGHT);
+    // Lower foundation backdrop containing the Power Bus Conduit
+    const floorGrad = ctx.createLinearGradient(0, WORLD.GROUND_Y + 30, 0, WORLD.HEIGHT);
     floorGrad.addColorStop(0, PALETTE.deckFront);
-    floorGrad.addColorStop(1, "#0d1720");
+    floorGrad.addColorStop(1, "#0b141d");
     ctx.fillStyle = floorGrad;
-    ctx.fillRect(0, WORLD.GROUND_Y + 36, WORLD.WIDTH, WORLD.HEIGHT - WORLD.GROUND_Y - 36);
+    ctx.fillRect(0, WORLD.GROUND_Y + 30, WORLD.WIDTH, WORLD.HEIGHT - WORLD.GROUND_Y - 30);
 
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.28)";
-    ctx.lineWidth = 2;
-    for (let x = 160; x < WORLD.WIDTH; x += 160) {
-      ctx.beginPath();
-      ctx.moveTo(x, WORLD.GROUND_Y + 36);
-      ctx.lineTo(x, WORLD.HEIGHT);
-      ctx.stroke();
+    // Under-deck power bus conduit linking pumps & UV Output Tank
+    drawPowerBusConduit();
+
+    // Soft contact shadows beneath each tank
+    ctx.fillStyle = "rgba(0, 6, 14, 0.38)";
+    for (let i = 0; i < treatmentStages.length; i++) {
+      const s = treatmentStages[i];
+      ctx.fillRect(s.x - 4, WORLD.GROUND_Y, s.w + 8, 8);
     }
 
-    ctx.fillStyle = "rgba(0, 8, 16, 0.36)";
-    ctx.fillRect(62, WORLD.GROUND_Y, 1134, 10);
-
-    // Catwalk handrail
+    // Subtle background catwalk railing
     ctx.save();
-    ctx.strokeStyle = "rgba(154, 186, 204, 0.42)";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(154, 186, 204, 0.35)";
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(46, 294);
-    ctx.lineTo(1234, 294);
-    ctx.moveTo(46, 304);
-    ctx.lineTo(1234, 304);
-    for (let x = 46; x <= 1234; x += 48) {
-      ctx.moveTo(x, 294);
+    ctx.moveTo(42, 296);
+    ctx.lineTo(1238, 296);
+    ctx.moveTo(42, 306);
+    ctx.lineTo(1238, 306);
+    for (let x = 42; x <= 1238; x += 52) {
+      ctx.moveTo(x, 296);
       ctx.lineTo(x, WORLD.GROUND_Y);
     }
     ctx.stroke();
     ctx.restore();
   }
 
+  function drawPowerBusConduit() {
+    const busY = 542;
+    const busColor =
+      energy.loadRatio < 0.65 ? PALETTE.energyYellow : energy.loadRatio < 0.85 ? PALETTE.warnAmber : PALETTE.alertRed;
+
+    ctx.save();
+    // Conduit casing
+    ctx.strokeStyle = "#2b3e4c";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(120, busY);
+    ctx.lineTo(1160, busY);
+    ctx.stroke();
+
+    // Animated dashed power pulses
+    ctx.strokeStyle = busColor;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 14]);
+    ctx.lineDashOffset = -(timers.worldTime * 42 * (0.6 + energy.loadRatio));
+    ctx.beginPath();
+    ctx.moveTo(120, busY);
+    ctx.lineTo(1160, busY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Vertical power risers to key powered assets (Intake, Aeration, Clarifier, Output UV)
+    const risers = [130, 357, 603, 1090];
+    ctx.globalAlpha = 0.55;
+    for (let i = 0; i < risers.length; i++) {
+      ctx.beginPath();
+      ctx.moveTo(risers[i], busY);
+      ctx.lineTo(risers[i], WORLD.GROUND_Y);
+      ctx.stroke();
+      ctx.fillStyle = busColor;
+      ctx.beginPath();
+      ctx.arc(risers[i], busY, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Small Power Substation label pill on left side
+    ctx.globalAlpha = 1;
+    ctx.font = "700 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = busColor;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText("PWR " + Math.round(energy.currentKW) + " kW →", 112, busY);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. Pipes, Flow Pulses, Pumps & Interactive Valves
+  // ---------------------------------------------------------------------------
   function drawPipes() {
-    const flowOffset = (timers.worldTime * 46) % 24;
+    const flowOffset = (timers.worldTime * 44) % 22;
 
     for (let i = 0; i < PIPES.length; i++) {
       const p = PIPES[i];
-      const pipeH = 22;
-      const topY = p.y1 - pipeH * 0.5;
-      const len = p.x2 - p.x1;
-
-      ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-      ctx.fillRect(p.x1, topY + pipeH, len, 5);
-
-      ctx.fillStyle = PALETTE.pipeFlange;
-      ctx.fillRect(p.x1, topY, len, pipeH);
-
-      ctx.fillStyle = p.color;
-      ctx.fillRect(p.x1, topY + 4, len, pipeH - 8);
+      const pts = p.points;
 
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(p.x1, topY + 4, len, pipeH - 8);
-      ctx.clip();
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.62)";
-      ctx.lineWidth = 2.5;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      for (let x = p.x1 - 24 + flowOffset; x < p.x2 + 24; x += 24) {
-        ctx.beginPath();
-        ctx.moveTo(x - 4, p.y1 - 4);
-        ctx.lineTo(x + 2, p.y1);
-        ctx.lineTo(x - 4, p.y1 + 4);
-        ctx.stroke();
-      }
+
+      // Drop shadow
+      ctx.translate(0, 4);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.34)";
+      ctx.lineWidth = 22;
+      strokePolyline(pts);
+      ctx.translate(0, -4);
+
+      // Steel outer pipe wall
+      ctx.strokeStyle = PALETTE.pipeFlange;
+      ctx.lineWidth = 22;
+      strokePolyline(pts);
+
+      // Inner sight-glass water core
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 14;
+      strokePolyline(pts);
+
+      // Animated water pulse line showing exact direction of movement
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([6, 16]);
+      ctx.lineDashOffset = -flowOffset;
+      strokePolyline(pts);
+      ctx.setLineDash([]);
+
+      // Top glass specular line
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
+      ctx.lineWidth = 2;
+      ctx.translate(0, -5);
+      strokePolyline(pts);
+      ctx.translate(0, 5);
+
       ctx.restore();
 
-      ctx.fillStyle = "rgba(255, 255, 255, 0.25)";
-      ctx.fillRect(p.x1, topY + 2, len, 2);
+      // End flanges
+      drawFlange(pts[0].x + 2, pts[0].y, 28);
+      drawFlange(pts[pts.length - 1].x - 2, pts[pts.length - 1].y, 28);
 
-      drawFlange(p.x1 + 3, p.y1, pipeH + 8);
-      drawFlange(p.x2 - 3, p.y1, pipeH + 8);
+      // Optional inline pump
+      if (p.pump) {
+        drawInlinePump(p.pump.x, p.pump.y, p.pump.r, timers.worldTime * 5.6);
+      }
+
+      // Endpoint tags (RAW / CITY)
+      if (p.tag === "RAW") {
+        ctx.save();
+        ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "rgba(182, 228, 240, 0.85)";
+        ctx.fillText("RAW →", p.tagX, p.tagY);
+        ctx.restore();
+      } else if (p.tag === "CITY") {
+        ctx.save();
+        ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "rgba(136, 246, 255, 0.92)";
+        ctx.fillText("OUT →", p.tagX, p.tagY);
+        ctx.restore();
+      }
     }
-
-    drawInlinePump(261, 404, 15, timers.worldTime * 5.2);
-    drawInlinePump(972, 416, 15, timers.worldTime * 6.4);
   }
 
   function drawFlange(cx, cy, height) {
     ctx.fillStyle = PALETTE.steelMid;
-    drawRoundedRect(cx - 4, cy - height * 0.5, 8, height, 2);
+    drawRoundedRect(cx - 3.5, cy - height * 0.5, 7, height, 2);
     ctx.fill();
     ctx.strokeStyle = PALETTE.steelDark;
     ctx.lineWidth = 1;
@@ -1172,7 +1476,7 @@
     ctx.arc(0, 0, r + 4, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = PALETTE.steelLight;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
     ctx.fillStyle = "#164e64";
@@ -1181,24 +1485,109 @@
     ctx.fill();
 
     ctx.rotate(angle);
-    ctx.strokeStyle = "#88f2ff";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#8ef4ff";
+    ctx.lineWidth = 2.6;
     ctx.lineCap = "round";
     for (let i = 0; i < 3; i++) {
       ctx.rotate((Math.PI * 2) / 3);
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.lineTo(r - 4, 0);
+      ctx.lineTo(r - 3.5, 0);
       ctx.stroke();
     }
 
     ctx.fillStyle = PALETTE.textBright;
     ctx.beginPath();
-    ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
+  function drawAllValves() {
+    for (let i = 0; i < valves.length; i++) {
+      const v = valves[i];
+      const isHovered =
+        gameState === GAME_STATES.PLAYING &&
+        hoveredTarget &&
+        hoveredTarget.type === "valve" &&
+        hoveredTarget.id === v.id;
+      const isSelected =
+        gameState === GAME_STATES.PLAYING &&
+        selectedTarget &&
+        selectedTarget.type === "valve" &&
+        selectedTarget.id === v.id;
+
+      drawValve(v, isHovered || isSelected);
+    }
+  }
+
+  function drawValve(valve, isHighlighted) {
+    const { x, y, code, isOpen, wheelAngle } = valve;
+    const statusColor = isOpen ? PALETTE.okGreen : PALETTE.warnAmber;
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (isHighlighted) {
+      ctx.save();
+      ctx.shadowColor = statusColor;
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = statusColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, -14, 24, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Valve body flange collar on pipe
+    ctx.fillStyle = PALETTE.steelMid;
+    drawRoundedRect(-9, -11, 18, 22, 3);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.steelDark;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Vertical actuator stem
+    ctx.fillStyle = PALETTE.steelLight;
+    ctx.fillRect(-2.5, -28, 5, 18);
+
+    // Rotating handwheel / T-handle
+    ctx.save();
+    ctx.translate(0, -28);
+    ctx.rotate(wheelAngle);
+    ctx.fillStyle = statusColor;
+    drawRoundedRect(-12, -3.5, 24, 7, 3.5);
+    ctx.fill();
+    ctx.strokeStyle = "#0b1a24";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Compact valve ID badge underneath pipe
+    ctx.fillStyle = "rgba(10, 24, 36, 0.9)";
+    ctx.strokeStyle = isHighlighted ? statusColor : "rgba(116, 200, 224, 0.3)";
+    ctx.lineWidth = 1;
+    drawRoundedRect(-16, 15, 32, 15, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 9px 'Cascadia Code', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = statusColor;
+    ctx.fillText(code, 0, 22.8);
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 12. Tanks & Treatment Chambers
+  // ---------------------------------------------------------------------------
   function drawTankShell(stage, isHighlighted) {
     const { x, y, w, h } = stage;
 
@@ -1280,16 +1669,31 @@
     return surfaceY;
   }
 
+  function drawLevelTicks(ix, iy, ih) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(220, 245, 255, 0.34)";
+    ctx.lineWidth = 1.2;
+    for (let i = 1; i <= 4; i++) {
+      const ty = iy + (ih * i) / 5;
+      const tickW = i === 2 ? 9 : 5;
+      ctx.beginPath();
+      ctx.moveTo(ix + 2, ty);
+      ctx.lineTo(ix + 2 + tickW, ty);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function drawStageLabelPlate(stage, isHighlighted) {
     const cx = stage.x + stage.w * 0.5;
     const plateY = stage.id === "clarifier" ? stage.y - 46 : stage.y - 38;
-    const plateW = Math.max(122, stage.w - 16);
+    const plateW = Math.max(126, stage.w - 10);
     const ledColor =
       stage.efficiency >= 92 ? PALETTE.okGreen : stage.efficiency >= 82 ? PALETTE.warnAmber : PALETTE.alertRed;
 
     ctx.save();
-    ctx.fillStyle = isHighlighted ? "rgba(18, 56, 78, 0.96)" : "rgba(12, 29, 43, 0.88)";
-    ctx.strokeStyle = isHighlighted ? PALETTE.accentCyan : "rgba(116, 200, 224, 0.3)";
+    ctx.fillStyle = isHighlighted ? "rgba(18, 56, 78, 0.96)" : "rgba(12, 29, 43, 0.9)";
+    ctx.strokeStyle = isHighlighted ? PALETTE.accentCyan : "rgba(116, 200, 224, 0.32)";
     ctx.lineWidth = isHighlighted ? 1.8 : 1;
     drawRoundedRect(cx - plateW * 0.5, plateY, plateW, 24, 6);
     ctx.fill();
@@ -1297,14 +1701,14 @@
 
     ctx.fillStyle = ledColor;
     ctx.beginPath();
-    ctx.arc(cx - plateW * 0.5 + 12, plateY + 12, 3.2, 0, Math.PI * 2);
+    ctx.arc(cx - plateW * 0.5 + 11, plateY + 12, 3.2, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.font = "700 11px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 10.2px 'Cascadia Code', Consolas, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = isHighlighted ? "#ffffff" : PALETTE.textBright;
-    ctx.fillText(stage.code + "  " + stage.shortLabel, cx + 6, plateY + 12.5);
+    ctx.fillText(stage.code + " " + stage.shortLabel, cx + 6, plateY + 12.5);
     ctx.restore();
   }
 
@@ -1352,6 +1756,7 @@
     }
     ctx.restore();
 
+    drawLevelTicks(inner.innerX, inner.innerY, inner.innerH);
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
   }
@@ -1362,11 +1767,11 @@
 
     ctx.save();
     ctx.fillStyle = "#2b4250";
-    ctx.fillRect(inner.innerX + 12, inner.innerY + inner.innerH - 14, inner.innerW - 24, 8);
-    for (let dx = 22; dx <= inner.innerW - 22; dx += 22) {
+    ctx.fillRect(inner.innerX + 10, inner.innerY + inner.innerH - 14, inner.innerW - 20, 8);
+    for (let dx = 20; dx <= inner.innerW - 20; dx += 20) {
       ctx.fillStyle = "#5ee3f7";
       ctx.beginPath();
-      ctx.arc(inner.innerX + dx, inner.innerY + inner.innerH - 14, 2.5, 0, Math.PI * 2);
+      ctx.arc(inner.innerX + dx, inner.innerY + inner.innerH - 14, 2.3, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -1386,7 +1791,7 @@
     for (let x = inner.innerX + 12; x < inner.innerX + inner.innerW - 10; x += 16) {
       const ry = Math.sin(x * 0.2 + timers.worldTime * 3.5) * 2;
       ctx.beginPath();
-      ctx.ellipse(x, surfaceY + 2 + ry, 6.5, 2.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(x, surfaceY + 2 + ry, 6, 2.3, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -1414,10 +1819,10 @@
     ctx.fillRect(inner.innerX, bottomY - 38, inner.innerW, 38);
 
     ctx.fillStyle = "rgba(34, 62, 78, 0.85)";
-    ctx.fillRect(cx - 18, inner.innerY + 12, 36, 72);
+    ctx.fillRect(cx - 17, inner.innerY + 12, 34, 72);
     ctx.strokeStyle = PALETTE.steelLight;
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx - 18, inner.innerY + 12, 36, 72);
+    ctx.strokeRect(cx - 17, inner.innerY + 12, 34, 72);
 
     ctx.fillStyle = PALETTE.steelLight;
     ctx.fillRect(cx - 3, inner.innerY, 6, inner.innerH - 8);
@@ -1426,12 +1831,12 @@
     ctx.strokeStyle = "#b5cad6";
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.moveTo(cx - 72 + rakeSweep * 0.25, bottomY - 14);
-    ctx.lineTo(cx + 72 + rakeSweep * 0.25, bottomY - 14);
+    ctx.moveTo(cx - 64 + rakeSweep * 0.25, bottomY - 14);
+    ctx.lineTo(cx + 64 + rakeSweep * 0.25, bottomY - 14);
     ctx.stroke();
 
     ctx.lineWidth = 2.5;
-    for (let px = -62; px <= 62; px += 24) {
+    for (let px = -56; px <= 56; px += 22) {
       const bx = cx + px + rakeSweep * 0.25;
       ctx.beginPath();
       ctx.moveTo(bx, bottomY - 14);
@@ -1458,10 +1863,10 @@
     ctx.clip();
 
     ctx.fillStyle = "#263640";
-    ctx.fillRect(inner.innerX, bottomY - 96, inner.innerW, 32);
+    ctx.fillRect(inner.innerX, bottomY - 94, inner.innerW, 30);
     ctx.fillStyle = "rgba(120, 155, 175, 0.26)";
     for (let x = inner.innerX + 8; x < inner.innerX + inner.innerW; x += 14) {
-      ctx.fillRect(x, bottomY - 90 + ((x * 3) % 18), 3, 2);
+      ctx.fillRect(x, bottomY - 88 + ((x * 3) % 16), 3, 2);
     }
 
     ctx.fillStyle = "#bfa87c";
@@ -1474,31 +1879,31 @@
     ctx.fillStyle = "#5c6870";
     ctx.fillRect(inner.innerX, bottomY - 30, inner.innerW, 30);
     ctx.fillStyle = "#85949e";
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 18; i++) {
       const gx = inner.innerX + 10 + ((i * 19) % (inner.innerW - 20));
       const gy = bottomY - 22 + ((i * 7) % 16);
       ctx.beginPath();
-      ctx.arc(gx, gy, 3.8, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 3.6, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    const dropOffset = (timers.worldTime * 34) % 92;
-    ctx.strokeStyle = "rgba(130, 242, 255, 0.5)";
+    const dropOffset = (timers.worldTime * 34) % 90;
+    ctx.strokeStyle = "rgba(130, 242, 255, 0.52)";
     ctx.lineWidth = 2;
     ctx.lineCap = "round";
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 5; i++) {
       const sx = inner.innerX + 20 + i * 24;
-      const sy = inner.innerY + 30 + ((dropOffset + i * 19) % 92);
+      const sy = inner.innerY + 28 + ((dropOffset + i * 19) % 90);
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.lineTo(sx, sy + 10);
       ctx.stroke();
     }
 
-    ctx.font = "700 9px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 8.5px 'Cascadia Code', Consolas, monospace";
     ctx.textAlign = "right";
     ctx.fillStyle = "rgba(235, 248, 252, 0.85)";
-    ctx.fillText("CARBON", inner.innerX + inner.innerW - 6, bottomY - 78);
+    ctx.fillText("CARBON", inner.innerX + inner.innerW - 6, bottomY - 76);
     ctx.fillStyle = "#2b2517";
     ctx.fillText("SAND", inner.innerX + inner.innerW - 6, bottomY - 45);
     ctx.fillStyle = "rgba(235, 248, 252, 0.9)";
@@ -1509,7 +1914,7 @@
     drawStageLabelPlate(stage, isHighlighted);
   }
 
-  function drawStageClearwell(stage, isHighlighted) {
+  function drawStageOutput(stage, isHighlighted) {
     const inner = drawTankShell(stage, isHighlighted);
     drawWaterBody(inner.innerX, inner.innerY, inner.innerW, inner.innerH, stage.waterLevel, stage.waterColorTop, stage.waterColorDeep, 1.6, 0.042);
 
@@ -1517,11 +1922,12 @@
     drawRoundedRect(inner.innerX, inner.innerY, inner.innerW, inner.innerH, 4);
     ctx.clip();
 
-    const lampPulse = 0.7 + Math.sin(timers.worldTime * 3.8) * 0.22;
+    // Vertical UV-C sterilization lamps powered by the Energy bus
+    const lampPulse = 0.72 + Math.sin(timers.worldTime * 3.8) * 0.22;
     for (let i = 0; i < 3; i++) {
       const lx = inner.innerX + 38 + i * 40;
-      const ly = inner.innerY + 28;
-      const lh = inner.innerH - 46;
+      const ly = inner.innerY + 26;
+      const lh = inner.innerH - 44;
 
       const aura = ctx.createLinearGradient(lx - 18, 0, lx + 18, 0);
       aura.addColorStop(0, "rgba(140, 158, 255, 0)");
@@ -1552,6 +1958,8 @@
     }
     ctx.restore();
 
+    // Volume sight ticks on output reservoir
+    drawLevelTicks(inner.innerX, inner.innerY, inner.innerH);
     drawGlassHighlight(inner.innerX, inner.innerY, inner.innerW, inner.innerH);
     drawStageLabelPlate(stage, isHighlighted);
   }
@@ -1561,7 +1969,8 @@
       const stage = treatmentStages[i];
       const isHighlighted =
         gameState === GAME_STATES.PLAYING &&
-        (hoveredStageId === stage.id || selectedStageId === stage.id);
+        ((hoveredTarget && hoveredTarget.type === "stage" && hoveredTarget.id === stage.id) ||
+          (selectedTarget && selectedTarget.type === "stage" && selectedTarget.id === stage.id));
 
       switch (stage.id) {
         case "intake":
@@ -1576,11 +1985,153 @@
         case "filter":
           drawStageFilter(stage, isHighlighted);
           break;
-        case "clearwell":
-          drawStageClearwell(stage, isHighlighted);
+        case "output":
+          drawStageOutput(stage, isHighlighted);
           break;
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 13. Reserved HUD Zones: Top Telemetry + Energy Display & Bottom Console
+  // ---------------------------------------------------------------------------
+  function drawShiftTelemetryStrip() {
+    if (gameState !== GAME_STATES.PLAYING && gameState !== GAME_STATES.PAUSED) {
+      return;
+    }
+
+    const x = HUD_LAYOUT.SIDE_MARGIN;
+    const y = HUD_LAYOUT.TELEMETRY_Y;
+    const w = WORLD.WIDTH - HUD_LAYOUT.SIDE_MARGIN * 2;
+    const h = HUD_LAYOUT.TELEMETRY_H;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(9, 22, 34, 0.92)";
+    ctx.strokeStyle = "rgba(110, 206, 232, 0.28)";
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(x, y, w, h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    const chemRatio = chemicalUsage.budget > 0 ? chemicalUsage.reserve / chemicalUsage.budget : 0;
+    const chemColor =
+      chemRatio > 0.45 ? PALETTE.okGreen : chemRatio > 0.2 ? PALETTE.warnAmber : PALETTE.alertRed;
+    const energyColor =
+      energy.loadRatio < 0.65 ? PALETTE.energyYellow : energy.loadRatio < 0.85 ? PALETTE.warnAmber : PALETTE.alertRed;
+    const deliverRatio =
+      currentLevel.targetWaterDelivered > 0
+        ? score.cleanWaterDelivered / currentLevel.targetWaterDelivered
+        : 0;
+    const timerColor = timers.levelTimeRemaining <= 10 ? PALETTE.alertRed : PALETTE.accentCyan;
+
+    // 1. Shift & Level
+    ctx.textAlign = "left";
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.accentCyan;
+    ctx.fillText("SHIFT " + currentLevel.levelNumber + " / " + LEVEL_SETTINGS.length, x + 20, y + 25);
+    ctx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.fillText(currentLevel.name, x + 20, y + 48);
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillText("PURITY: " + score.currentPurity.toFixed(1) + "%", x + 20, y + 67);
+
+    // 2. Water Level
+    drawHudDivider(x + 196, y + 16, h - 32);
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("WATER LEVEL", x + 214, y + 24);
+    ctx.textAlign = "right";
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.fillText(Math.round(waterLevel) + "%", x + 374, y + 24);
+    drawProgressBar(x + 214, y + 36, 160, 10, waterLevel / 100, PALETTE.accentCyan);
+    ctx.textAlign = "left";
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillText(
+      "SAFE " + currentLevel.minSafeWaterLevel + "%–" + currentLevel.maxSafeWaterLevel + "%",
+      x + 214,
+      y + 64
+    );
+
+    // 3. Chemical Reserve
+    drawHudDivider(x + 392, y + 16, h - 32);
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("CHEMICAL", x + 410, y + 24);
+    ctx.textAlign = "right";
+    ctx.fillStyle = chemColor;
+    ctx.fillText(chemicalUsage.reserve.toFixed(0) + "/" + chemicalUsage.budget + " L", x + 576, y + 24);
+    drawProgressBar(x + 410, y + 36, 166, 10, chemRatio, chemColor);
+    ctx.textAlign = "left";
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillText("USED " + chemicalUsage.usedThisLevel.toFixed(1) + " L • " + chemicalUsage.status, x + 410, y + 64);
+
+    // 4. Dedicated Energy Display
+    drawHudDivider(x + 594, y + 16, h - 32);
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.energyYellow;
+    ctx.fillText("⚡ ENERGY", x + 612, y + 24);
+    ctx.textAlign = "right";
+    ctx.fillStyle = energyColor;
+    ctx.fillText(Math.round(energy.currentKW) + "/" + energy.maxKW + " kW", x + 784, y + 24);
+    drawSegmentedBar(x + 612, y + 36, 172, 10, 10, energy.loadRatio, energyColor);
+    ctx.textAlign = "left";
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    ctx.fillText(
+      energy.totalKWh.toFixed(1) + " kWh • " + energy.status,
+      x + 612,
+      y + 64
+    );
+
+    // 5. Delivery Target
+    drawHudDivider(x + 802, y + 16, h - 32);
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("OUTPUT TARGET", x + 820, y + 24);
+    ctx.textAlign = "right";
+    ctx.fillStyle = PALETTE.textBright;
+    ctx.fillText(
+      formatNumber(score.cleanWaterDelivered) + "/" + formatNumber(currentLevel.targetWaterDelivered) + " L",
+      x + 998,
+      y + 24
+    );
+    drawProgressBar(x + 820, y + 36, 178, 10, deliverRatio, PALETTE.okGreen);
+    ctx.textAlign = "left";
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textDim;
+    const openValves = valves.filter((v) => v.isOpen).length;
+    ctx.fillText("VALVES OPEN: " + openValves + "/" + valves.length, x + 820, y + 64);
+
+    // 6. Score & Timer
+    drawHudDivider(x + 1016, y + 16, h - 32);
+    ctx.textAlign = "right";
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("SCORE", x + w - 98, y + 24);
+    ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.goldWin;
+    ctx.fillText(formatNumber(score.totalScore + score.levelScore), x + w - 98, y + 54);
+
+    ctx.font = "700 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = PALETTE.textSoft;
+    ctx.fillText("TIME", x + w - 18, y + 24);
+    ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
+    ctx.fillStyle = timerColor;
+    ctx.fillText(formatTimer(timers.levelTimeRemaining), x + w - 18, y + 54);
+
+    ctx.restore();
+  }
+
+  function drawHudDivider(x, y, h) {
+    ctx.strokeStyle = "rgba(110, 206, 232, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, y + h);
+    ctx.stroke();
   }
 
   function drawGauge(cx, cy, radius, ratio, label, valueText, color) {
@@ -1598,259 +2149,140 @@
     const startAngle = Math.PI * 0.78;
     const endAngle = Math.PI * 2.22;
     ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 4.5;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.arc(0, 0, radius - 9, startAngle, endAngle);
+    ctx.arc(0, 0, radius - 8, startAngle, endAngle);
     ctx.stroke();
 
     const valAngle = startAngle + (endAngle - startAngle) * clamp(ratio, 0, 1);
     ctx.strokeStyle = color;
     ctx.beginPath();
-    ctx.arc(0, 0, radius - 9, startAngle, valAngle);
+    ctx.arc(0, 0, radius - 8, startAngle, valAngle);
     ctx.stroke();
 
     ctx.save();
     ctx.rotate(valAngle);
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(-4, 0);
-    ctx.lineTo(radius - 13, 0);
+    ctx.moveTo(-3, 0);
+    ctx.lineTo(radius - 12, 0);
     ctx.stroke();
     ctx.restore();
 
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, 3, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.font = "700 12px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "700 11px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textBright;
     ctx.textAlign = "center";
-    ctx.fillText(valueText, 0, radius * 0.45);
+    ctx.fillText(valueText, 0, radius * 0.48);
 
-    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
+    ctx.font = "600 9px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textSoft;
     ctx.fillText(label, 0, radius + 14);
     ctx.restore();
   }
 
-  function drawPipeEndMarkers() {
-    ctx.save();
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.textAlign = "left";
-    ctx.fillStyle = "rgba(176, 224, 238, 0.72)";
-    ctx.fillText("RAW INTAKE →", 12, 408);
+  function drawControlDeckPanel() {
+    const x = HUD_LAYOUT.SIDE_MARGIN;
+    const y = HUD_LAYOUT.CONSOLE_Y;
+    const w = WORLD.WIDTH - HUD_LAYOUT.SIDE_MARGIN * 2;
+    const h = HUD_LAYOUT.CONSOLE_H;
 
-    ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(128, 244, 255, 0.85)";
-    ctx.fillText("→ CITY SUPPLY", WORLD.WIDTH - 12, 400);
-    ctx.restore();
-  }
+    ctx.fillStyle = "rgba(9, 21, 32, 0.92)";
+    ctx.strokeStyle = "rgba(110, 206, 232, 0.26)";
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(x, y, w, h, 14);
+    ctx.fill();
+    ctx.stroke();
 
-  function drawShiftTelemetryStrip() {
-    if (gameState !== GAME_STATES.PLAYING && gameState !== GAME_STATES.PAUSED) {
-      return;
+    // Left: 4 analog telemetry dials including dedicated ENERGY dial
+    drawGauge(x + 56, y + 60, 35, (telemetry.flowRate - 150) / 500, "FLOW L/s", Math.round(telemetry.flowRate) + "", PALETTE.accentCyan);
+    drawGauge(x + 148, y + 60, 35, telemetry.pressure / 5, "PRESSURE", telemetry.pressure.toFixed(1) + "b", PALETTE.okGreen);
+    drawGauge(x + 240, y + 60, 35, energy.loadRatio, "ENERGY kW", Math.round(energy.currentKW) + "", PALETTE.energyYellow);
+    drawGauge(x + 332, y + 60, 35, (telemetry.purity - 90) / 10, "PURITY", telemetry.purity.toFixed(1) + "%", "#7befff");
+
+    drawHudDivider(x + 394, y + 18, h - 36);
+
+    // Middle: Stage or Valve inspection readout
+    const focus = hoveredTarget || selectedTarget || { type: "stage", id: "intake" };
+    if (focus.type === "valve") {
+      const valve = valves.find((v) => v.id === focus.id) || valves[0];
+      const vColor = valve.isOpen ? PALETTE.okGreen : PALETTE.warnAmber;
+
+      ctx.textAlign = "left";
+      ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = vColor;
+      ctx.fillText("PIPE VALVE " + valve.code + "  •  " + valve.status, x + 422, y + 32);
+
+      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = PALETTE.textBright;
+      ctx.fillText(valve.name, x + 422, y + 62);
+
+      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#b4d2e0";
+      ctx.fillText(valve.summary, x + 422, y + 89);
+
+      const bw = drawStatusBadge(x + 422, y + 102, "FLOW " + Math.round(valve.openRatio * 100) + "%", vColor);
+      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textDim;
+      ctx.fillText("CLICK VALVE TO TOGGLE OPEN / THROTTLED", x + 436 + bw, y + 116);
+
+      drawHudDivider(x + 974, y + 18, h - 36);
+      ctx.textAlign = "center";
+      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textSoft;
+      ctx.fillText("VALVE STATE", x + 1094, y + 34);
+      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = vColor;
+      ctx.fillText(valve.status, x + 1094, y + 62);
+    } else {
+      const stage = treatmentStages.find((s) => s.id === focus.id) || treatmentStages[0];
+
+      ctx.textAlign = "left";
+      ctx.font = "700 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.accentCyan;
+      ctx.fillText(
+        stage.role + " " + stage.code + "  •  " + stage.status + "  •  EFF " + stage.efficiency.toFixed(1) + "%",
+        x + 422,
+        y + 32
+      );
+
+      ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = PALETTE.textBright;
+      ctx.fillText(stage.name, x + 422, y + 62);
+
+      ctx.font = "400 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#b4d2e0";
+      ctx.fillText(stage.summary, x + 422, y + 89);
+
+      const bw = drawStatusBadge(x + 422, y + 102, "LEVEL " + Math.round(stage.waterLevel) + "%", PALETTE.accentCyan);
+      ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textDim;
+      ctx.fillText("CLICK TANKS TO INSPECT  •  CLICK VALVES V1–V5 TO TOGGLE", x + 436 + bw, y + 116);
+
+      drawHudDivider(x + 974, y + 18, h - 36);
+      ctx.textAlign = "center";
+      ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.textSoft;
+      ctx.fillText(stage.metricLabel, x + 1094, y + 34);
+      ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
+      ctx.fillStyle = PALETTE.okGreen;
+      ctx.fillText(stage.baseMetric, x + 1094, y + 62);
     }
 
-    const panelX = 46;
-    const panelY = 74;
-    const panelW = WORLD.WIDTH - 92;
-    const panelH = 74;
-
-    ctx.save();
-    ctx.fillStyle = "rgba(10, 24, 36, 0.82)";
-    ctx.strokeStyle = "rgba(110, 206, 232, 0.24)";
-    ctx.lineWidth = 1.4;
-    drawRoundedRect(panelX, panelY, panelW, panelH, 12);
-    ctx.fill();
-    ctx.stroke();
-
-    const chemRatio =
-      chemicalUsage.budget > 0 ? chemicalUsage.reserve / chemicalUsage.budget : 0;
-    const chemColor =
-      chemRatio > 0.45 ? PALETTE.okGreen : chemRatio > 0.2 ? PALETTE.warnAmber : PALETTE.alertRed;
-    const deliverRatio =
-      currentLevel.targetWaterDelivered > 0
-        ? score.cleanWaterDelivered / currentLevel.targetWaterDelivered
-        : 0;
-    const timerColor =
-      timers.levelTimeRemaining <= 10 ? PALETTE.alertRed : PALETTE.accentCyan;
-
-    // 1. Level Info
-    ctx.textAlign = "left";
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.accentCyan;
-    ctx.fillText("SHIFT " + currentLevel.levelNumber + " OF " + LEVEL_SETTINGS.length, panelX + 22, panelY + 24);
-    ctx.font = "700 17px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText(currentLevel.name, panelX + 22, panelY + 48);
-
-    // 2. Water Level Bar
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("WATER LEVEL", panelX + 250, panelY + 24);
-    ctx.fillStyle = PALETTE.textBright;
-    ctx.textAlign = "right";
-    ctx.fillText(Math.round(waterLevel) + "%", panelX + 430, panelY + 24);
-    drawProgressBar(panelX + 250, panelY + 34, 180, 10, waterLevel / 100, PALETTE.accentCyan);
-    ctx.textAlign = "left";
-    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText(
-      "SAFE: " + currentLevel.minSafeWaterLevel + "%–" + currentLevel.maxSafeWaterLevel + "%",
-      panelX + 250,
-      panelY + 58
-    );
-
-    // 3. Chemical Usage Bar
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("CHEMICAL RESERVE", panelX + 468, panelY + 24);
-    ctx.fillStyle = chemColor;
-    ctx.textAlign = "right";
-    ctx.fillText(
-      chemicalUsage.reserve.toFixed(0) + " / " + chemicalUsage.budget + " L",
-      panelX + 668,
-      panelY + 24
-    );
-    drawProgressBar(panelX + 468, panelY + 34, 200, 10, chemRatio, chemColor);
-    ctx.textAlign = "left";
-    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText(
-      "USED: " + chemicalUsage.usedThisLevel.toFixed(1) + " L  •  " + chemicalUsage.status,
-      panelX + 468,
-      panelY + 58
-    );
-
-    // 4. Clean Water Delivery Progress
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("DELIVERY TARGET", panelX + 706, panelY + 24);
-    ctx.fillStyle = PALETTE.textBright;
-    ctx.textAlign = "right";
-    ctx.fillText(
-      formatNumber(score.cleanWaterDelivered) + " / " + formatNumber(currentLevel.targetWaterDelivered) + " L",
-      panelX + 916,
-      panelY + 24
-    );
-    drawProgressBar(panelX + 706, panelY + 34, 210, 10, deliverRatio, PALETTE.okGreen);
-    ctx.textAlign = "left";
-    ctx.font = "600 9.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("PURITY: " + score.currentPurity.toFixed(1) + "%", panelX + 706, panelY + 58);
-
-    // 5. Score & Timer
-    ctx.textAlign = "right";
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("SCORE", panelX + panelW - 118, panelY + 24);
-    ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.goldWin;
-    ctx.fillText(formatNumber(score.totalScore + score.levelScore), panelX + panelW - 118, panelY + 50);
-
-    ctx.font = "700 10px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText("TIME LEFT", panelX + panelW - 22, panelY + 24);
-    ctx.font = "700 21px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = timerColor;
-    ctx.fillText(formatTimer(timers.levelTimeRemaining), panelX + panelW - 22, panelY + 50);
-
-    ctx.restore();
-  }
-
-  function drawControlDeckPanel() {
-    const panelY = 556;
-    const panelH = 140;
-
-    ctx.fillStyle = "rgba(10, 22, 33, 0.88)";
-    ctx.strokeStyle = "rgba(110, 206, 232, 0.24)";
-    ctx.lineWidth = 1.5;
-    drawRoundedRect(46, panelY, WORLD.WIDTH - 92, panelH, 14);
-    ctx.fill();
-    ctx.stroke();
-
-    drawGauge(
-      140,
-      panelY + 60,
-      40,
-      (telemetry.flowRate - 300) / 350,
-      "FLOW (L/s)",
-      Math.round(telemetry.flowRate) + "",
-      PALETTE.accentCyan
-    );
-    drawGauge(
-      250,
-      panelY + 60,
-      40,
-      telemetry.pressure / 5,
-      "PRESSURE",
-      telemetry.pressure.toFixed(1) + "b",
-      PALETTE.okGreen
-    );
-    drawGauge(
-      360,
-      panelY + 60,
-      40,
-      (telemetry.purity - 90) / 10,
-      "PURITY",
-      telemetry.purity.toFixed(1) + "%",
-      "#7befff"
-    );
-
-    ctx.strokeStyle = "rgba(110, 206, 232, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(432, panelY + 20);
-    ctx.lineTo(432, panelY + panelH - 20);
-    ctx.stroke();
-
-    const focusId = hoveredStageId || selectedStageId || "intake";
-    const stage = treatmentStages.find((s) => s.id === focusId) || treatmentStages[0];
-
-    ctx.textAlign = "left";
-    ctx.font = "700 11px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.accentCyan;
-    ctx.fillText(
-      "STAGE " + stage.code + "  •  " + stage.status + "  •  EFF " + stage.efficiency.toFixed(1) + "%",
-      462,
-      panelY + 34
-    );
-
-    ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText(stage.name, 462, panelY + 64);
-
-    ctx.font = "400 13.5px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillStyle = "#b4d2e0";
-    ctx.fillText(stage.summary, 462, panelY + 92);
-
-    drawStatusBadge(462, panelY + 104, "LEVEL " + Math.round(stage.waterLevel) + "%", PALETTE.accentCyan);
-
-    ctx.strokeStyle = "rgba(110, 206, 232, 0.16)";
-    ctx.beginPath();
-    ctx.moveTo(1008, panelY + 20);
-    ctx.lineTo(1008, panelY + panelH - 20);
-    ctx.stroke();
-
+    // Common Shift Elapsed readout on bottom right
     ctx.textAlign = "center";
-    ctx.font = "600 10.5px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.textSoft;
-    ctx.fillText(stage.metricLabel, 1122, panelY + 34);
-
-    ctx.font = "700 22px 'Cascadia Code', Consolas, monospace";
-    ctx.fillStyle = PALETTE.okGreen;
-    ctx.fillText(stage.baseMetric, 1122, panelY + 62);
-
     ctx.font = "600 10px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textDim;
-    ctx.fillText("SHIFT ELAPSED", 1122, panelY + 94);
-
+    ctx.fillText("SHIFT ELAPSED", x + 1094, y + 94);
     ctx.font = "700 17px 'Cascadia Code', Consolas, monospace";
     ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText(formatTimer(timers.shiftElapsed), 1122, panelY + 118);
+    ctx.fillText(formatTimer(timers.shiftElapsed), x + 1094, y + 118);
   }
 
   function render() {
@@ -1873,8 +2305,8 @@
     drawSkyAndHorizon();
     drawFacilityDeck();
     drawPipes();
-    drawPipeEndMarkers();
     drawAllStages();
+    drawAllValves();
     drawShiftTelemetryStrip();
     drawControlDeckPanel();
 
@@ -1885,7 +2317,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 10. Responsive Sizing & Main Game Loop
+  // 14. Responsive Sizing, Hit Testing & Main Game Loop
   // ---------------------------------------------------------------------------
   function resizeCanvas() {
     const rect = canvas.parentElement.getBoundingClientRect();
@@ -1911,13 +2343,25 @@
     };
   }
 
-  function hitTestStage(wx, wy) {
+  function hitTestInteractive(wx, wy) {
+    // Check pipe valves first (smaller targets)
+    for (let i = 0; i < valves.length; i++) {
+      const v = valves[i];
+      const dx = wx - v.x;
+      const dy = wy - (v.y - 12);
+      if (dx * dx + dy * dy <= 28 * 28) {
+        return { type: "valve", id: v.id };
+      }
+    }
+
+    // Check treatment tanks/chambers
     for (let i = 0; i < treatmentStages.length; i++) {
       const s = treatmentStages[i];
       if (wx >= s.x - 6 && wx <= s.x + s.w + 6 && wy >= s.y - 46 && wy <= s.y + s.h + 10) {
-        return s.id;
+        return { type: "stage", id: s.id };
       }
     }
+
     return null;
   }
 
@@ -1936,23 +2380,18 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 11. Event Listeners & Keyboard Controls
+  // 15. Event Wiring & Bootstrap
   // ---------------------------------------------------------------------------
   function bindEvents() {
-    // Title
     ui.startBtn.addEventListener("click", startNewGame);
-
-    // Active HUD
     ui.pauseBtn.addEventListener("click", togglePause);
     ui.restartBtn.addEventListener("click", restartCurrentLevel);
     ui.titleBtn.addEventListener("click", () => setGameState(GAME_STATES.TITLE));
 
-    // Pause screen
     ui.resumeBtn.addEventListener("click", () => setGameState(GAME_STATES.PLAYING));
     ui.pauseRestartBtn.addEventListener("click", restartCurrentLevel);
     ui.pauseTitleBtn.addEventListener("click", () => setGameState(GAME_STATES.TITLE));
 
-    // Phase 02 state preview buttons inside Pause screen
     ui.previewCompleteBtn.addEventListener("click", () => {
       score.cleanWaterDelivered = Math.max(score.cleanWaterDelivered, currentLevel.targetWaterDelivered);
       completeCurrentLevel(true);
@@ -1967,39 +2406,33 @@
       failCurrentLevel("Preview: Chemical reserves depleted during peak demand shift.");
     });
 
-    // Level complete screen
     ui.nextLevelBtn.addEventListener("click", startNextLevel);
     ui.completeReplayBtn.addEventListener("click", restartCurrentLevel);
     ui.completeTitleBtn.addEventListener("click", () => setGameState(GAME_STATES.TITLE));
 
-    // Win screen
     ui.winPlayAgainBtn.addEventListener("click", startNewGame);
     ui.winTitleBtn.addEventListener("click", () => setGameState(GAME_STATES.TITLE));
 
-    // Lose screen
     ui.loseRetryBtn.addEventListener("click", restartCurrentLevel);
     ui.loseTitleBtn.addEventListener("click", () => setGameState(GAME_STATES.TITLE));
 
-    // Responsive canvas
     window.addEventListener("resize", resizeCanvas);
     if (typeof ResizeObserver !== "undefined" && canvas.parentElement) {
       const ro = new ResizeObserver(resizeCanvas);
       ro.observe(canvas.parentElement);
     }
 
-    // Canvas stage hover & inspection
     canvas.addEventListener("pointermove", (e) => {
       if (gameState !== GAME_STATES.PLAYING) {
         return;
       }
       const pt = clientToWorld(e.clientX, e.clientY);
-      const hit = hitTestStage(pt.x, pt.y);
-      hoveredStageId = hit;
-      canvas.classList.toggle("is-interactive", hit !== null);
+      hoveredTarget = hitTestInteractive(pt.x, pt.y);
+      canvas.classList.toggle("is-interactive", hoveredTarget !== null);
     });
 
     canvas.addEventListener("pointerleave", () => {
-      hoveredStageId = null;
+      hoveredTarget = null;
       canvas.classList.remove("is-interactive");
     });
 
@@ -2008,13 +2441,17 @@
         return;
       }
       const pt = clientToWorld(e.clientX, e.clientY);
-      const hit = hitTestStage(pt.x, pt.y);
-      if (hit) {
-        selectedStageId = hit;
+      const hit = hitTestInteractive(pt.x, pt.y);
+      if (!hit) {
+        return;
+      }
+      if (hit.type === "valve") {
+        toggleValve(hit.id);
+      } else {
+        selectedTarget = hit;
       }
     });
 
-    // State-aware keyboard shortcuts
     window.addEventListener("keydown", (e) => {
       const targetTag = e.target && e.target.tagName;
       if (targetTag === "BUTTON" && (e.code === "Enter" || e.code === "Space")) {
@@ -2028,7 +2465,6 @@
             startNewGame();
           }
           break;
-
         case GAME_STATES.PLAYING:
           if (e.code === "KeyP" || e.code === "Space") {
             e.preventDefault();
@@ -2041,7 +2477,6 @@
             setGameState(GAME_STATES.TITLE);
           }
           break;
-
         case GAME_STATES.PAUSED:
           if (e.code === "KeyP" || e.code === "Space" || e.code === "Enter") {
             e.preventDefault();
@@ -2054,7 +2489,6 @@
             setGameState(GAME_STATES.TITLE);
           }
           break;
-
         case GAME_STATES.LEVEL_COMPLETE:
           if (e.code === "Enter" || e.code === "Space") {
             e.preventDefault();
@@ -2064,7 +2498,6 @@
             setGameState(GAME_STATES.TITLE);
           }
           break;
-
         case GAME_STATES.WIN:
           if (e.code === "Enter" || e.code === "Space") {
             e.preventDefault();
@@ -2074,7 +2507,6 @@
             setGameState(GAME_STATES.TITLE);
           }
           break;
-
         case GAME_STATES.LOSE:
           if (e.code === "Enter" || e.code === "Space" || e.code === "KeyR") {
             e.preventDefault();
@@ -2088,9 +2520,6 @@
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // 12. Bootstrap
-  // ---------------------------------------------------------------------------
   function init() {
     loadBestScore();
     initParticles();
